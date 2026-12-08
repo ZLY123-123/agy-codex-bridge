@@ -46,6 +46,7 @@ export async function startDaemon(config, client = new CodexClient(config)) {
   });
   server.requestTimeout = 10000;
   server.headersTimeout = 5000;
+  server.setTimeout(0);
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const runtime = { url: `http://127.0.0.1:${server.address().port}`, token, pid: process.pid, startedAt: new Date().toISOString() };
   const filename = path.join(config.stateDir, 'runtime.json');

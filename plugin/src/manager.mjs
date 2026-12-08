@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { allowedDirectory } from './config.mjs';
+import { allowedDirectory, DEFAULT_WAIT_MS } from './config.mjs';
 import { coordinationState } from './orchestration.mjs';
 import { compactResult, resultPage, resultSnapshot, observedEvidence } from './results.mjs';
 import { updateBrief } from './tasks.mjs';
@@ -420,7 +420,7 @@ export class Manager {
   }
   async wait(args) {
     const s = this.get(args.conversation_id);
-    const end = Date.now() + (args.timeout_ms ?? (args.compact ? 45000 : 15000));
+    const end = Date.now() + (args.timeout_ms ?? (args.compact ? DEFAULT_WAIT_MS : 15000));
     while (['starting', 'running'].includes(s.status) && Date.now() < end) {
       if (!args.compact && s.cursor > (args.after ?? 0)) break;
       await new Promise(resolve => setTimeout(resolve, Math.min(200, end - Date.now())));

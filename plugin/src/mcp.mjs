@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { DEFAULT_WAIT_MS } from './config.mjs';
 import { TOOLS, UI_URI } from './tools.mjs';
 import { ensureRuntime, api, health } from './runtime.mjs';
 import { ORCHESTRATOR_INSTRUCTIONS, WORKFLOW_TEXT, WORKFLOW_URI, WORKFLOW_PROMPT } from './orchestration.mjs';
@@ -57,7 +58,7 @@ export async function serveMcp(config, input = process.stdin, output = process.s
             try {
               const { name, arguments: inputArgs = {} } = msg.params || {};
               const args = { ...inputArgs };
-              if (name === 'codex_delegate') args.wait_ms ??= 45000;
+              if (name === 'codex_delegate') args.wait_ms ??= DEFAULT_WAIT_MS;
               if (name === 'codex_wait') args.compact ??= true;
               const retryableRead = new Set(['codex_open', 'codex_list', 'codex_read', 'codex_result', 'codex_models', 'codex_diagnose']);
               const callDaemon = async () => {

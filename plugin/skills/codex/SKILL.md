@@ -28,6 +28,7 @@ description: >-
 
 3. **派单与跟进**
    - 调用 `call_mcp_tool(ServerName: "agy-codex-bridge_codex", ToolName: "codex_delegate", ...)` 派单，传入当前工作区绝对路径 `cwd` 与清晰具体的目标、范围、检查项。
-   - 45 秒内未完成则用 `codex_wait(conversation_id)` 继续等待；遇到权限审批或提问先征求用户确认，再调用 `codex_respond`。
-   - 同一任务的后续修改和返工在原 `conversation_id` 上通过 `codex_send` 继续。
+   - `codex_delegate` 默认在本地等待 5 分钟，任务完成或需要审批、回答时立即返回。
+   - 5 分钟后状态仍为 `starting` 或 `running` 时，启动一次后台终端命令，等待退出通知。Windows 使用 `node "$env:USERPROFILE\.gemini\config\plugins\agy-codex-bridge\bin\bridge.mjs" wait <conversation_id>`，macOS / Linux 使用 `node "$HOME/.gemini/config/plugins/agy-codex-bridge/bin/bridge.mjs" wait <conversation_id>`。等待循环由本地 CLI 执行，Gemini 在收到通知后读取紧凑 JSON。
+   - 同一任务的后续修改和返工沿用原 `conversation_id`，调用 `codex_send` 时显式传入 `wait_ms: 300000`。遇到权限审批或提问，先征求用户确认，再调用 `codex_respond`。
    - 拿到 Codex 回报后结合实际代码或检查结果判断（需要更多细节时调 `codex_result`），再用 Antigravity 自己的语言直接说明结果。

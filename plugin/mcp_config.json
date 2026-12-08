@@ -7,7 +7,7 @@
         "--state-dir", "${PLUGIN_DATA}/state",
         "--allow-any-root"
       ],
-      "timeoutSeconds": 120
+      "timeoutSeconds": 600
     }
   }
 }

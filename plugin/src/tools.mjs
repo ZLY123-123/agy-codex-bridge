@@ -1,10 +1,11 @@
 import { BRIEF_SCHEMA, buildDelegationPrompt } from './orchestration.mjs';
+import { MAX_WAIT_MS } from './config.mjs';
 export const UI_URI = 'ui://antigravity-codex/conversation.html';
 const str = (description, extra = {}) => ({ type: 'string', minLength: 1, description, ...extra });
 const id = str('Bridge conversation ID');
 const prompt = str('Follow-up or steering instruction', { maxLength: 100000 });
 const requestId = str('Stable retry key', { maxLength: 200 });
-const waitMs = { type: 'integer', minimum: 0, maximum: 45000 };
+const waitMs = { type: 'integer', minimum: 0, maximum: MAX_WAIT_MS };
 const serviceTier = { type: 'string', enum: ['standard', 'priority'], description: 'Response speed tier: standard or priority (Fast)' };
 function tool(name, description, properties, required = [], readOnly = false, meta = undefined) {
   return {
@@ -49,7 +50,7 @@ export const TOOLS = [
     wait_ms: waitMs,
     sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'] },
   }, ['conversation_id', 'prompt', 'request_id']),
-  tool('codex_wait', 'Wait up to 45s for a running Codex task to finish or request approval.', {
+  tool('codex_wait', 'Wait locally for a Codex task to finish or request approval (300s compact default, 540s maximum).', {
     conversation_id: id,
     after: { type: 'integer', minimum: 0, default: 0 },
     timeout_ms: waitMs,

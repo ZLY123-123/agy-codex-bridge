@@ -2,6 +2,41 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import { parseArgs } from 'node:util';
+
+export const DEFAULT_WAIT_MS = 300000;
+export const MAX_WAIT_MS = 540000;
+
+function legacyStateDir() {
+  return path.join(os.homedir(), '.antigravity-codex');
+}
+
+function waitOptions(argv, env) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      'state-dir': { type: 'string' },
+      'timeout-sec': { type: 'string' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+  if (values.help) return { mode: 'help' };
+  const [conversationId] = positionals;
+  if (positionals.length !== 1 || !conversationId.trim()) throw new Error('wait requires one conversation ID');
+  if (values['state-dir'] === '') throw new Error('--state-dir requires a path');
+  const stateDir = values['state-dir'] ?? (env.CODEX_BRIDGE_STATE_DIR || undefined);
+  const timeoutSec = values['timeout-sec'];
+  const timeoutMs = timeoutSec === undefined ? undefined : Number(timeoutSec) * 1000;
+  if (timeoutSec !== undefined && (!/^\d+$/.test(timeoutSec) || timeoutMs <= 0 || timeoutMs > 2 ** 31 - 1)) {
+    throw new Error('--timeout-sec must be a positive integer up to 2147483');
+  }
+  return {
+    mode: 'wait', conversationId, timeoutMs,
+    stateDir: stateDir ? path.resolve(stateDir) : path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'agy-codex-bridge', 'state'),
+    fallbackStateDir: stateDir ? undefined : legacyStateDir(),
+  };
+}
 
 function canonicalPath(target) {
   const real = (fs.realpathSync.native || fs.realpathSync)(path.resolve(target));
@@ -9,9 +44,10 @@ function canonicalPath(target) {
 }
 
 export function options(argv = process.argv.slice(2), env = process.env) {
+  if (argv[0] === 'wait') return waitOptions(argv.slice(1), env);
   const config = {
     mode: 'mcp',
-    stateDir: env.CODEX_BRIDGE_STATE_DIR || path.join(os.homedir(), '.antigravity-codex'),
+    stateDir: env.CODEX_BRIDGE_STATE_DIR || legacyStateDir(),
     command: env.CODEX_BRIDGE_CODEX || 'codex',
     commandArgs: JSON.parse(env.CODEX_BRIDGE_CODEX_ARGS || '[]'),
     roots: env.CODEX_BRIDGE_ROOTS ? JSON.parse(env.CODEX_BRIDGE_ROOTS) : [],

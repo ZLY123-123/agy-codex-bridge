@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_WAIT_MS, MAX_WAIT_MS } from './config.mjs';
 import { VERSION } from './version.mjs';
 const entrypoint = fileURLToPath(new URL('../bin/bridge.mjs', import.meta.url));
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -12,10 +13,15 @@ export async function readRuntime(stateDir) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || !/^[a-f0-9]{64}$/.test(value.token)) throw new Error('Invalid bridge discovery file');
   return value;
 }
-export async function api(runtime, name, args = {}) {
+export async function api(runtime, name, args = {}, signal) {
+  const defaultWait = name === 'codex_wait' && args?.compact ? DEFAULT_WAIT_MS : 0;
+  const wait = Math.max(0, ...[args?.wait_ms, args?.timeout_ms ?? defaultWait]
+    .filter(ms => Number.isInteger(ms) && ms <= MAX_WAIT_MS));
+  const timeout = AbortSignal.timeout(Math.max(90000, wait + 60000));
   const response = await fetch(runtime.url + '/api/tool', {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtime.token}` },
-    body: JSON.stringify({ name, arguments: args }), signal: AbortSignal.timeout(90000),
+    body: JSON.stringify({ name, arguments: args }),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || `Bridge HTTP ${response.status}`);

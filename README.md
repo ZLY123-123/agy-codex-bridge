@@ -48,7 +48,8 @@ Codex App Server（代码分析 · 文件修改 · 终端执行 · 上下文与�
 
 ### 3. 防污染的分工协议与事实回报
 - **收紧委派边界**：在 [SKILL.md](plugin/skills/codex/SKILL.md) 和 [orchestration.mjs](plugin/src/orchestration.mjs) 中把任务类型限定为具体的工程交付（`implementation`、`bugfix`、`verification`、`review`），引导 Antigravity 亲自把控方案和表达，将 Codex 聚焦在改代码和跑检查。
-- **分层紧凑汇报**：`codex_delegate` 与 `codex_wait` 在本地以 45 秒窗口等待完成或审批，默认仅回传结构化摘要（`summary` / `checks` / `open_issues`）、关键命令与改动文件列表；仅当需要深挖细节时才通过 `codex_result` 分页读取完整输出，既节省 Antigravity 上下文，又隔绝冗长的过程噪音。
+- **本地等待与紧凑汇报**。`codex_delegate` 与紧凑模式的 `codex_wait` 默认等待 5 分钟，单次最长 9 分钟，任务完成或需要审批、回答时立即返回。通过 `codex_result` 可分页读取完整结果。控制台发送消息时立即返回，Antigravity 跟进时显式传入 `wait_ms: 300000`。
+- **长任务后台等待**。状态仍为 `starting` 或 `running` 时，Antigravity 在后台终端运行一次 `node <插件目录>/bin/bridge.mjs wait <conversation_id>`。等待在本地运行，期间消耗 0 个 Gemini Token，命令退出时输出紧凑 JSON 并通知 Antigravity。可附加 `--state-dir PATH` 指定状态目录，或用 `--timeout-sec N` 设置等待时限。安装路径和终端命令见 [Codex 技能说明](plugin/skills/codex/SKILL.md)。
 
 ### 4. GPT 模型、思考深度与 Fast 加速配置
 - **实时模型与思考深度联动**：在控制台展开「配置模型与思考深度」时，直接拉取本机 Codex 账号的实时 `model/list`，按模型代际分组展示（如 `GPT-6.2`、`GPT-6.1` 等），并动态切换每个模型支持的思考深度（`low` / `medium` / `high` / `xhigh` / `max` / `ultra`）。

@@ -1,7 +1,7 @@
 {
   "name": "agy-codex-bridge",
   "displayName": "Codex Bridge",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "logo": "assets/logo.svg",
   "description": "在任意项目发送 /codex 按需调用本机 Codex 执行代码修改与测试，附带可视化控制台。",
   "author": {
