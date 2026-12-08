@@ -1,4 +1,4 @@
-# Antigravity × Codex Bridge (AGY)
+# Antigravity × Codex Bridge
 
 **简体中文** | [English](README_EN.md)
 
