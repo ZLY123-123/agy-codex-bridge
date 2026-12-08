@@ -1,0 +1,18 @@
+{
+  "name": "agy-codex-bridge",
+  "displayName": "Codex Bridge",
+  "version": "0.4.2",
+  "logo": "assets/logo.svg",
+  "description": "在任意项目发送 /codex 按需调用本机 Codex 执行代码修改与测试，附带可视化控制台。",
+  "author": {
+    "name": "ZLY123-123",
+    "url": "https://github.com/ZLY123-123"
+  },
+  "homepage": "https://github.com/ZLY123-123/agy-codex-bridge",
+  "repository": "https://github.com/ZLY123-123/agy-codex-bridge",
+  "suggestedPrompts": [
+    "/codex 按需调用本机 Codex 完成当前项目的实现与测试",
+    "打开 Codex 控制台查看本机 Codex 会话与状态",
+    "/codex 让 Codex 排查这个报错并给出修复方案"
+  ]
+}

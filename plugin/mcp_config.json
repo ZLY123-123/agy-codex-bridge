@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "codex": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/bridge.mjs",
+        "--state-dir", "${PLUGIN_DATA}/state",
+        "--allow-any-root"
+      ],
+      "timeoutSeconds": 120
+    }
+  }
+}

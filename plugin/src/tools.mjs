@@ -1,0 +1,180 @@
+import { BRIEF_SCHEMA, buildDelegationPrompt } from './orchestration.mjs';
+export const UI_URI = 'ui://antigravity-codex/conversation.html';
+const str = (description, extra = {}) => ({ type: 'string', minLength: 1, description, ...extra });
+const id = str('Bridge conversation ID');
+const prompt = str('Follow-up or steering instruction', { maxLength: 100000 });
+const requestId = str('Stable retry key', { maxLength: 200 });
+const waitMs = { type: 'integer', minimum: 0, maximum: 45000 };
+const serviceTier = { type: 'string', enum: ['standard', 'priority'], description: 'Response speed tier: standard or priority (Fast)' };
+function tool(name, description, properties, required = [], readOnly = false, meta = undefined) {
+  return {
+    name, description,
+    inputSchema: { type: 'object', properties, required, additionalProperties: false },
+    annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: true },
+    ...(meta ? { _meta: meta } : {}),
+  };
+}
+const APP_ONLY = { ui: { visibility: ['app'] } };
+
+export const TOOLS = [
+  // --- Model-facing core tools (9 lean tools) ---
+  tool('codex_open', 'Open the Codex Console panel.', { conversation_id: id }, [], false, {
+    ui: { resourceUri: UI_URI, visibility: ['model', 'app'] },
+    'com.google.antigravity/ui': {
+      entrypoints: [
+        { type: 'aux_pane', title: 'Codex 控制台' },
+        { type: 'global', title: 'Codex 控制台' },
+      ],
+    },
+  }),
+  tool('codex_delegate', 'Delegate a concrete coding, bugfix, or verification task to local Codex. Uses Console default model/effort/speed unless overridden.', {
+    cwd: str('Absolute path of the active project workspace.'),
+    brief: BRIEF_SCHEMA,
+    title: str('Short task title', { maxLength: 160 }),
+    model: str('Optional Codex model override'),
+    reasoning_effort: str('Optional reasoning effort override', { maxLength: 40 }),
+    service_tier: serviceTier,
+    wait_ms: waitMs,
+    sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], default: 'workspace-write' },
+    request_id: requestId,
+  }, ['brief', 'request_id']),
+  tool('codex_send', 'Continue or steer an existing delegated Codex conversation.', {
+    conversation_id: id, prompt,
+    mode: { type: 'string', enum: ['next', 'steer'], default: 'next' },
+    request_id: requestId,
+    brief: { ...BRIEF_SCHEMA, description: 'Updated brief if requirements changed.' },
+    model: str('Optional model override for the next turn'),
+    reasoning_effort: str('Optional reasoning effort for the next turn', { maxLength: 40 }),
+    service_tier: serviceTier,
+    wait_ms: waitMs,
+    sandbox: { type: 'string', enum: ['read-only', 'workspace-write'] },
+  }, ['conversation_id', 'prompt', 'request_id']),
+  tool('codex_wait', 'Wait up to 45s for a running Codex task to finish or request approval.', {
+    conversation_id: id,
+    after: { type: 'integer', minimum: 0, default: 0 },
+    timeout_ms: waitMs,
+    compact: { type: 'boolean', description: 'Use false for raw streaming events.' },
+  }, ['conversation_id'], true),
+  tool('codex_result', 'Read the full output page when the compact report misses a concrete detail.', {
+    conversation_id: id,
+    offset: { type: 'integer', minimum: 0, default: 0 },
+    limit: { type: 'integer', minimum: 1, maximum: 24000, default: 12000 },
+    report_id: str('report.report_id from page 1 when offset > 0'),
+  }, ['conversation_id'], true),
+  tool('codex_respond', 'Answer a pending Codex approval or question within user authorization.', {
+    conversation_id: id,
+    request_id: str('Exact pending request_id'),
+    decision: { type: 'string', enum: ['accept', 'decline', 'cancel'] },
+    content: { type: 'object', description: 'Optional form payload for accepted MCP elicitation requests', additionalProperties: true },
+    answers: {
+      type: 'object',
+      description: 'For user-input requests: {questionId: {answers: ["answer"]}}',
+      additionalProperties: {
+        type: 'object',
+        properties: { answers: { type: 'array', items: { type: 'string' } } },
+        required: ['answers'],
+        additionalProperties: false,
+      },
+    },
+  }, ['conversation_id', 'request_id']),
+  tool('codex_cancel', 'Stop the currently running Codex turn (existing edits are kept).', { conversation_id: id }, ['conversation_id']),
+  tool('codex_recover', 'Reconnect after a disconnect and inspect the thread state without replay.', { conversation_id: id }, ['conversation_id']),
+  tool('codex_list', 'List delegated Codex sessions and active Console default preferences.', {}, [], true),
+
+  // --- Console UI-only tools (hidden from model context) ---
+  tool('codex_read', 'Read full messages and live execution events for the Console detail view.', {
+    conversation_id: id,
+    after: { type: 'integer', minimum: 0, default: 0 },
+    compact: { type: 'boolean', default: false },
+  }, ['conversation_id'], true, APP_ONLY),
+  tool('codex_models', 'List live available models, reasoning efforts, and speed tiers from local Codex.', {}, [], true, APP_ONLY),
+  tool('codex_diagnose', 'Check local Codex App Server handshake without spending tokens.', {}, [], true, APP_ONLY),
+  tool('codex_preferences', 'Read or update persisted default model, reasoning effort, and speed tier for delegated tasks.', {
+    model: { type: ['string', 'null'], description: 'Default Codex model id, or null to follow local Codex config' },
+    reasoning_effort: { type: ['string', 'null'], description: 'Default reasoning effort, or null to follow model default' },
+    service_tier: { type: ['string', 'null'], enum: ['priority', null], description: 'priority for Fast mode, or null for standard speed' },
+    allow_dynamic_effort: { type: 'boolean', description: 'Whether Antigravity may adjust reasoning effort by task complexity' },
+  }, [], false, APP_ONLY),
+];
+
+export function validate(schema, value, at = 'arguments') {
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  if (value === null && types.includes('null')) {
+    if (schema.enum && !schema.enum.includes(null)) throw new Error(`${at} cannot be null`);
+    return;
+  }
+  if (types.includes('object') && !types.includes('string')) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${at} must be an object`);
+    for (const key of schema.required || []) if (value[key] === undefined) throw new Error(`${at}.${key} is required`);
+    for (const [key, v] of Object.entries(value)) {
+      const child = schema.properties?.[key];
+      if (child) validate(child, v, `${at}.${key}`);
+      else if (schema.additionalProperties === false) throw new Error(`Unknown argument: ${at}.${key}`);
+      else if (typeof schema.additionalProperties === 'object') validate(schema.additionalProperties, v, `${at}.${key}`);
+    }
+  } else if (types.includes('array')) {
+    if (!Array.isArray(value)) throw new Error(`${at} must be an array`);
+    if (value.length < (schema.minItems ?? 0) || value.length > (schema.maxItems ?? Infinity)) throw new Error(`${at} has an invalid number of items`);
+    value.forEach((v, i) => validate(schema.items, v, `${at}[${i}]`));
+  } else if (types.includes('string')) {
+    if (typeof value !== 'string' || value.trim().length < (schema.minLength || 0) || value.length > (schema.maxLength || 100000)) throw new Error(`${at} must be a valid string`);
+  } else if (types.includes('integer')) {
+    if (!Number.isInteger(value) || value < (schema.minimum ?? -Infinity) || value > (schema.maximum ?? Infinity)) throw new Error(`${at} is outside the permitted integer range`);
+  } else if (types.includes('boolean')) {
+    if (typeof value !== 'boolean') throw new Error(`${at} must be a boolean`);
+  }
+  if (schema.enum && !schema.enum.includes(value)) throw new Error(`${at} must be one of: ${schema.enum.join(', ')}`);
+}
+
+export async function dispatch(manager, name, args = {}) {
+  const definition = TOOLS.find(t => t.name === name);
+  if (!definition) throw new Error(`Unknown tool: ${name}`);
+  validate(definition.inputSchema, args);
+  switch (name) {
+    case 'codex_open': return manager.open(args);
+    case 'codex_delegate': {
+      const readOnly = args.brief.kind === 'review';
+      if (readOnly && args.sandbox && args.sandbox !== 'read-only') throw new Error('Review delegation requires read-only sandbox');
+      const { wait_ms, ...task } = args;
+      const deadline = Date.now() + (wait_ms ?? 0);
+      const cwd = task.cwd ?? (!manager.config.allowAnyRoot && manager.config.roots.length === 1 ? manager.config.roots[0] : null);
+      if (!cwd) throw new Error('Pass the active project directory in cwd');
+      const started = await manager.start({
+        ...task,
+        cwd,
+        ...(readOnly ? { sandbox: 'read-only' } : {}),
+        prompt: buildDelegationPrompt(task.brief),
+        title: task.title || task.brief.goal.slice(0, 160),
+      });
+      return wait_ms ? manager.wait({ conversation_id: started.conversation_id, timeout_ms: Math.max(0, deadline - Date.now()), compact: true }) : started;
+    }
+    case 'codex_send': {
+      const { wait_ms, ...task } = args;
+      const deadline = Date.now() + (wait_ms ?? 0);
+      const sent = await manager.send(task.brief ? { ...task, prompt: buildDelegationPrompt(task.brief) + '\n\n## Follow-up instruction\n' + task.prompt } : task);
+      return wait_ms && task.mode !== 'steer'
+        ? manager.wait({ conversation_id: sent.conversation_id, timeout_ms: Math.max(0, deadline - Date.now()), compact: true }) : sent;
+    }
+    case 'codex_list': return manager.list();
+    case 'codex_read': return manager.read(args);
+    case 'codex_result': return manager.result(args);
+    case 'codex_recover': return manager.recover(args);
+    case 'codex_wait': return manager.wait(args);
+    case 'codex_cancel': return manager.cancel(args);
+    case 'codex_respond': return manager.respond(args);
+    case 'codex_models': return manager.listModels();
+    case 'codex_preferences': return Object.keys(args).length ? manager.updatePreferences(args) : { preferences: manager.preferences };
+    case 'codex_diagnose': {
+      const handshake = await manager.client.start();
+      return {
+        ok: true,
+        codex: handshake,
+        allow_any_root: Boolean(manager.config.allowAnyRoot),
+        roots: manager.config.roots,
+        state_dir: manager.config.stateDir,
+        conversations: manager.sessions.size,
+        preferences: manager.preferences,
+      };
+    }
+  }
+}
