@@ -105,6 +105,7 @@ node scripts/install.mjs --uninstall
 
 ```text
 agy-codex-bridge/
+├── LICENSE
 ├── README.md
 ├── scripts/
 │   └── install.mjs              # 全局增量安装 / 更新 / 卸载脚本
@@ -133,6 +134,11 @@ agy-codex-bridge/
 
 ---
 
-## 参考
+## 致谢与参考
 
-按需 `/codex` 触发与控制台选档交互思路参考 [agy-codex/antigravity-codex](https://github.com/agy-codex/antigravity-codex)。
+- **[AdmiralNagumo/antigravity-codex-mcp](https://github.com/AdmiralNagumo/antigravity-codex-mcp/tree/3c548dfcd46da38e34d68dc1c7ad877e9b404a4d)**（作者：AdmiralNagumo，MIT License）：本项目的底层桥接基础代码源于该仓库，涵盖 Codex App Server JSON-RPC 通信客户端、本地回环守护进程、MCP stdio 协议接入及基础会话管理与事件流机制。
+- **[agy-codex/antigravity-codex](https://github.com/agy-codex/antigravity-codex)**（作者：agy-codex，MIT License）：参考了该项目的按需 `/codex` 触发与 `退出 /codex` 交互方式、控制台按同代选择 GPT 模型与思考深度/加速档位的设计，以及分层结构化结果回报思路。
+
+## 开源协议
+
+本项目采用 [MIT License](LICENSE) 开源。
