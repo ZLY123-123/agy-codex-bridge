@@ -13,6 +13,12 @@ const approvalMethods = new Set([
   'item/permissions/requestApproval',
   'mcpServer/elicitation/request',
 ]);
+const permissionModes = new Set(['workspace-approval', 'workspace-auto', 'full-access']);
+function resolvePermissions(mode = 'workspace-approval') {
+  if (mode === 'full-access') return { sandbox: 'danger-full-access', approvalPolicy: 'on-request', autoApprove: true };
+  if (mode === 'workspace-auto') return { sandbox: 'workspace-write', approvalPolicy: 'on-request', autoApprove: true };
+  return { sandbox: 'workspace-write', approvalPolicy: 'on-request', autoApprove: false };
+}
 function fingerprint(value) {
   const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
     ? Object.fromEntries(Object.keys(v).sort().map(key => [key, canonical(v[key])])) : v;
@@ -39,7 +45,7 @@ export class Manager {
     this.locks = new Map();
     this.openSequence = 0;
     this.openConversation = null;
-    this.preferences = { model: null, reasoning_effort: null, service_tier: null, allow_dynamic_effort: false };
+    this.preferences = { model: null, reasoning_effort: null, service_tier: null, allow_dynamic_effort: false, permission_mode: 'workspace-approval' };
     this.flushChain = Promise.resolve();
     this.preferencesQueue = Promise.resolve();
     client.on('notification', msg => this.notification(msg));
@@ -73,6 +79,7 @@ export class Manager {
           reasoning_effort: typeof prefs.reasoning_effort === 'string' && prefs.reasoning_effort.trim() ? prefs.reasoning_effort.trim() : null,
           service_tier: prefs.service_tier === 'priority' ? 'priority' : null,
           allow_dynamic_effort: Boolean(prefs.allow_dynamic_effort),
+          permission_mode: permissionModes.has(prefs.permission_mode) ? prefs.permission_mode : 'workspace-approval',
         };
       }
     } catch (error) { if (error.code !== 'ENOENT') throw new Error(`Cannot read preferences: ${error.message}`); }
@@ -91,6 +98,7 @@ export class Manager {
       if ('reasoning_effort' in patch) next.reasoning_effort = typeof patch.reasoning_effort === 'string' && patch.reasoning_effort.trim() ? patch.reasoning_effort.trim() : null;
       if ('service_tier' in patch) next.service_tier = patch.service_tier === 'priority' ? 'priority' : null;
       if ('allow_dynamic_effort' in patch) next.allow_dynamic_effort = Boolean(patch.allow_dynamic_effort);
+      if ('permission_mode' in patch && permissionModes.has(patch.permission_mode)) next.permission_mode = patch.permission_mode;
       await this.savePreferences(next);
       this.preferences = next;
       return { preferences: next };
@@ -214,17 +222,19 @@ export class Manager {
       const chosenTier = args.service_tier !== undefined
         ? (args.service_tier === 'priority' ? 'priority' : null)
         : (this.preferences.service_tier ?? null);
+      const perm = resolvePermissions(this.preferences.permission_mode);
+      const chosenSandbox = args.sandbox || perm.sandbox;
       const result = await this.client.request('thread/start', {
         cwd,
         ...(chosenModel ? { model: chosenModel } : {}),
         ...(chosenTier ? { serviceTier: chosenTier } : {}),
-        approvalPolicy: 'on-request', sandbox: args.sandbox || 'workspace-write',
+        approvalPolicy: perm.approvalPolicy, sandbox: chosenSandbox,
       });
       if (!result.thread?.id) throw new Error('Codex did not return a thread id');
       const effectiveModel = chosenModel || result.model || null;
       await this.validateEffort(effectiveModel, chosenEffort);
       const now = new Date().toISOString();
-      const s = { id: randomUUID(), threadId: result.thread.id, cwd, model: effectiveModel, sandbox: args.sandbox || 'workspace-write',
+      const s = { id: randomUUID(), threadId: result.thread.id, cwd, model: effectiveModel, sandbox: chosenSandbox, approvalPolicy: perm.approvalPolicy,
         title: args.title || args.prompt.slice(0, 60), status: 'idle', createdAt: now, updatedAt: now,
         turnId: null, cursor: 0, messages: [], events: [], pendingRequests: [], receipts: [], loaded: true,
         brief: null, evidence: [], reasoningEffort: chosenEffort || null, serviceTier: chosenTier || null };
@@ -256,9 +266,11 @@ export class Manager {
     // deliberately unknown, never silently re-submitted.
     await this.save();
     try {
+      const perm = resolvePermissions(this.preferences.permission_mode);
       const result = await this.client.request('turn/start', {
         threadId: s.threadId,
         input: [{ type: 'text', text: prompt }],
+        approvalPolicy: s.approvalPolicy || perm.approvalPolicy,
         ...(s.model ? { model: s.model } : {}),
         ...(s.reasoningEffort ? { effort: s.reasoningEffort } : {}),
         ...(s.serviceTier ? { serviceTier: s.serviceTier } : {}),
@@ -281,7 +293,11 @@ export class Manager {
         await this.inspectRecovery(s);
         if (s.status === 'unknown') throw new Error(s.error);
       }
-      const result = await this.client.request('thread/resume', { threadId: s.threadId, cwd: s.cwd, approvalPolicy: 'on-request', sandbox: s.sandbox || 'workspace-write' });
+      const perm = resolvePermissions(this.preferences.permission_mode);
+      const effectiveSandbox = s.sandbox || perm.sandbox;
+      const effectiveApproval = perm.approvalPolicy;
+      const result = await this.client.request('thread/resume', { threadId: s.threadId, cwd: s.cwd, approvalPolicy: effectiveApproval, sandbox: effectiveSandbox });
+      s.approvalPolicy = effectiveApproval;
       s.loaded = true;
       this.hydrate(s, result.thread);
     }
@@ -360,9 +376,12 @@ export class Manager {
         this.checkWorkspace(s.cwd, s.id);
         const brief = args.brief || s.brief;
         if (brief?.kind === 'review' && (args.sandbox || s.sandbox) !== 'read-only') throw new Error('Review continuation requires read-only sandbox');
-        if (args.sandbox && args.sandbox !== s.sandbox) {
-          await this.client.request('thread/resume', { threadId: s.threadId, cwd: s.cwd, sandbox: args.sandbox, approvalPolicy: 'on-request' });
-          s.sandbox = args.sandbox;
+        const perm = resolvePermissions(this.preferences.permission_mode);
+        const targetSandbox = args.sandbox || (brief?.kind === 'review' ? 'read-only' : perm.sandbox);
+        if (targetSandbox !== s.sandbox || perm.approvalPolicy !== s.approvalPolicy) {
+          await this.client.request('thread/resume', { threadId: s.threadId, cwd: s.cwd, sandbox: targetSandbox, approvalPolicy: perm.approvalPolicy });
+          s.sandbox = targetSandbox;
+          s.approvalPolicy = perm.approvalPolicy;
         }
         if (args.brief) updateBrief(s, args.brief);
         if (args.model) s.model = args.model;
@@ -463,12 +482,42 @@ export class Manager {
     await this.save();
     return this.summary(s);
   }
+  buildAcceptResult(method, params, content) {
+    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+      return { decision: 'accept' };
+    }
+    if (method === 'mcpServer/elicitation/request') {
+      const payload = content ?? (params?.mode === 'url' ? null : {});
+      return { action: 'accept', ...(payload !== null ? { content: payload } : {}) };
+    }
+    if (method === 'item/permissions/requestApproval') {
+      return { permissions: params?.permissions || {}, scope: 'turn' };
+    }
+    return null;
+  }
+  canAutoApprove(msg) {
+    const perm = resolvePermissions(this.preferences.permission_mode);
+    if (!perm.autoApprove || !approvalMethods.has(msg.method)) return false;
+    if (msg.method === 'mcpServer/elicitation/request') {
+      const reqFields = msg.params?.requestedSchema?.required;
+      if (Array.isArray(reqFields) && reqFields.length > 0) return false;
+    }
+    return true;
+  }
   serverRequest(msg) {
     if (this.closing) return;
     const s = [...this.sessions.values()].find(s => s.threadId === (msg.params?.threadId || msg.params?.conversationId));
     if (!s || (!approvalMethods.has(msg.method) && msg.method !== 'item/tool/requestUserInput')) {
       this.client.respond(msg.id, null, { code: -32601, message: `Bridge does not support server request ${msg.method}` });
       return;
+    }
+    if (this.canAutoApprove(msg)) {
+      const autoResult = this.buildAcceptResult(msg.method, msg.params);
+      if (autoResult) {
+        this.client.respond(msg.id, autoResult);
+        this.event(s, 'approval_auto_accepted', { method: msg.method, params: msg.params });
+        return;
+      }
     }
     const id = randomUUID();
     const request = { request_id: id, method: msg.method, params: msg.params };

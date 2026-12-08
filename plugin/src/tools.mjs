@@ -35,7 +35,7 @@ export const TOOLS = [
     reasoning_effort: str('Optional reasoning effort override', { maxLength: 40 }),
     service_tier: serviceTier,
     wait_ms: waitMs,
-    sandbox: { type: 'string', enum: ['read-only', 'workspace-write'], default: 'workspace-write' },
+    sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'] },
     request_id: requestId,
   }, ['brief', 'request_id']),
   tool('codex_send', 'Continue or steer an existing delegated Codex conversation.', {
@@ -47,7 +47,7 @@ export const TOOLS = [
     reasoning_effort: str('Optional reasoning effort for the next turn', { maxLength: 40 }),
     service_tier: serviceTier,
     wait_ms: waitMs,
-    sandbox: { type: 'string', enum: ['read-only', 'workspace-write'] },
+    sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'] },
   }, ['conversation_id', 'prompt', 'request_id']),
   tool('codex_wait', 'Wait up to 45s for a running Codex task to finish or request approval.', {
     conversation_id: id,
@@ -89,11 +89,12 @@ export const TOOLS = [
   }, ['conversation_id'], true, APP_ONLY),
   tool('codex_models', 'List live available models, reasoning efforts, and speed tiers from local Codex.', {}, [], true, APP_ONLY),
   tool('codex_diagnose', 'Check local Codex App Server handshake without spending tokens.', {}, [], true, APP_ONLY),
-  tool('codex_preferences', 'Read or update persisted default model, reasoning effort, and speed tier for delegated tasks.', {
+  tool('codex_preferences', 'Read or update persisted default model, reasoning effort, speed tier, and permission mode for delegated tasks.', {
     model: { type: ['string', 'null'], description: 'Default Codex model id, or null to follow local Codex config' },
     reasoning_effort: { type: ['string', 'null'], description: 'Default reasoning effort, or null to follow model default' },
     service_tier: { type: ['string', 'null'], enum: ['priority', null], description: 'priority for Fast mode, or null for standard speed' },
     allow_dynamic_effort: { type: 'boolean', description: 'Whether Antigravity may adjust reasoning effort by task complexity' },
+    permission_mode: { type: 'string', enum: ['workspace-approval', 'workspace-auto', 'full-access'], description: 'Sandbox and approval mode' },
   }, [], false, APP_ONLY),
 ];
 

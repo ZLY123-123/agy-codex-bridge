@@ -355,6 +355,13 @@
               <select id="pref-effort"><option value="">跟随模型默认</option></select>
             </label>
           </div>
+          <label>执行权限与审批策略
+            <select id="pref-permission">
+              <option value="workspace-approval">工作区写入 · 按需审批（默认）</option>
+              <option value="workspace-auto">工作区写入 · 自动放行（免审批）</option>
+              <option value="full-access">完全权限 · 自动放行（全系统与外部 MCP 免审批）</option>
+            </select>
+          </label>
           <div class="row-actions" style="gap:14px;">
             <label class="check" id="pref-fast-wrap">
               <input type="checkbox" id="pref-fast">
@@ -494,7 +501,7 @@
   let currentId = vscode?.getState()?.conversation_id ?? null;
   let lastOpenSeq = 0;
   let managed = [], models = [], modelsLoaded = false;
-  let prefs = { model: null, reasoning_effort: null, service_tier: null, allow_dynamic_effort: false };
+  let prefs = { model: null, reasoning_effort: null, service_tier: null, allow_dynamic_effort: false, permission_mode: 'workspace-approval' };
   let snapshot = null, events = [], cursor = 0, readVersion = 0, detailTab = 'log';
   let displayedFeed = '', displayedBrief = '', displayedApprovals = '', displayedLog = '';
   let pollTimer = null;
@@ -624,13 +631,15 @@
   }
 
   function renderPrefSummary() {
+    const permLabels = { 'workspace-auto': '工作区免审批', 'full-access': '完全权限免审批' };
     const parts = [];
     const matched = models.find(m => (m.model || m.id) === prefs.model);
     parts.push(prefs.model ? (matched?.displayName || prefs.model) : '本机默认模型');
     if (prefs.reasoning_effort) parts.push(`深度 ${effortName(prefs.reasoning_effort)}`);
     if (prefs.service_tier === 'priority') parts.push('Fast');
+    if (permLabels[prefs.permission_mode]) parts.push(permLabels[prefs.permission_mode]);
     if (prefs.allow_dynamic_effort) parts.push('自动调档');
-    $('pref-summary').textContent = (!prefs.model && !prefs.reasoning_effort && !prefs.service_tier && !prefs.allow_dynamic_effort)
+    $('pref-summary').textContent = (!prefs.model && !prefs.reasoning_effort && !prefs.service_tier && !prefs.allow_dynamic_effort && (!prefs.permission_mode || prefs.permission_mode === 'workspace-approval'))
       ? '跟随 Codex 本机配置'
       : parts.join(' · ');
   }
@@ -691,6 +700,7 @@
     populateEffortOptions(sel.value, prefs.reasoning_effort || '');
     $('pref-fast').checked = prefs.service_tier === 'priority';
     $('pref-dynamic').checked = Boolean(prefs.allow_dynamic_effort);
+    $('pref-permission').value = prefs.permission_mode || 'workspace-approval';
     renderPrefSummary();
   }
 
@@ -925,6 +935,10 @@
     if (item?.type === 'commandExecution') return `命令：${item.command || '执行命令'}`;
     if (item?.type === 'fileChange') return `文件：${(item.changes || []).map(c => c.path).join('、') || '修改文件'}`;
     if (ev.type === 'approval_requested') return '请求权限审批';
+    if (ev.type === 'approval_auto_accepted') {
+      const tool = ev.data?.params?._meta?.tool_name || ev.data?.params?.command || ev.data?.method || '操作';
+      return `自动放行：${tool}`;
+    }
     if (ev.type === 'turn/completed') return '本轮执行结束';
     if (ev.type === 'turn/started') return '开始执行';
     return ev.type;
@@ -932,7 +946,7 @@
 
   function renderLog() {
     const relevant = events.filter(ev =>
-      ['turn/started', 'turn/completed', 'approval_requested'].includes(ev.type)
+      ['turn/started', 'turn/completed', 'approval_requested', 'approval_auto_accepted'].includes(ev.type)
       || (['item/started', 'item/completed'].includes(ev.type) && ['fileChange', 'commandExecution'].includes(ev.data?.item?.type))
     );
     $('event-count').textContent = relevant.length ? ` (${relevant.length})` : '';
@@ -1167,6 +1181,7 @@
         reasoning_effort: $('pref-effort').value || null,
         service_tier: $('pref-fast').checked ? 'priority' : null,
         allow_dynamic_effort: $('pref-dynamic').checked,
+        permission_mode: $('pref-permission').value || 'workspace-approval',
       });
       if (res.preferences) prefs = res.preferences;
       renderPrefSummary();
@@ -1268,7 +1283,7 @@
     } else {
       const init = await request('ui/initialize', {
         protocolVersion: '2026-01-26',
-        appInfo: { name: 'codex-console', version: '0.4.2' },
+        appInfo: { name: 'codex-console', version: '0.4.3' },
         appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] }
       });
       hostCapabilities = init?.hostCapabilities || {};

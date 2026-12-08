@@ -53,7 +53,7 @@ Codex App Server（代码分析 · 文件修改 · 终端执行 · 上下文与�
 ### 4. GPT 模型、思考深度与 Fast 加速配置
 - **实时模型与思考深度联动**：在控制台展开「配置模型与思考深度」时，直接拉取本机 Codex 账号的实时 `model/list`，按模型代际分组展示（如 `GPT-6.2`、`GPT-6.1` 等），并动态切换每个模型支持的思考深度（`low` / `medium` / `high` / `xhigh` / `max` / `ultra`）。
 - **原生 Fast 加速**：对接 `codex app-server` 的 `thread/start` 与 `turn/start` 原生 `serviceTier: "priority"` 字段，在支持的模型上提供 2x 速度开关。
-- **持久化默认与灵活覆盖**：默认档位保存在 `${PLUGIN_DATA}/state/preferences.json`，同时提供「允许 Antigravity 按任务复杂度微调思考深度」开关；新派单自动套用默认配置，在聊天中口头指定档位（如换 `gpt-6.2-astra` + `high`）或在同一会话下一轮通过 `codex_send` 调整时即时生效。
+- **持久化默认与灵活覆盖**：默认档位与权限策略（`工作区按需审批` / `工作区自动放行` / `完全权限免审批`）均保存在 `${PLUGIN_DATA}/state/preferences.json`，同时提供「允许 Antigravity 按任务复杂度微调思考深度」开关；新派单自动套用默认配置，在聊天中口头指定档位（如换 `gpt-6.2-astra` + `high`）或在同一会话下一轮通过 `codex_send` 调整时即时生效。
 
 ### 5. 面向监控与会话留存的「Codex 控制台」
 - **原生 MCP App 双入口**：通过 `ui://antigravity-codex/conversation.html` 同时注册右侧面板 `+` 菜单（`aux_pane`）和左侧全局全页（`global`）入口，自动同步 Antigravity 宿主浅色 / 深色主题变量。
