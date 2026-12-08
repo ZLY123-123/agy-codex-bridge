@@ -1,6 +1,10 @@
-# AGY × Codex Bridge
+# Antigravity × Codex Bridge (AGY)
 
-Google Antigravity 全局插件，通过 MCP 桥接本机 **Codex App Server**，让 **Antigravity（Gemini）** 与 **Codex（GPT）** 在同一个窗口内按各自长板协同工作。
+**简体中文** | [English](README_EN.md)
+
+Google Antigravity 全局插件，通过 MCP 桥接本机 **OpenAI Codex App Server**，让 **Antigravity（Gemini）** 与 **Codex（GPT）** 在同一个窗口内按各自长板协同工作。
+
+Antigravity × Codex Bridge is an independent MCP integration for Google Antigravity and OpenAI Codex, with persistent sessions, on-demand task delegation, live monitoring, approvals and model configuration.
 
 ---
 
