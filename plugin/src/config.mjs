@@ -106,7 +106,8 @@ export function resolveCommand(command, args = [], env = process.env) {
           const binary = path.join(path.dirname(pkg), 'vendor', triple, 'bin', 'codex.exe');
           if (fs.existsSync(binary)) return { command: binary, args };
         } catch { /* Older npm layouts use the JS launcher. */ }
-        return { command: process.execPath, args: [entry, ...args] };
+        const packageJson = path.resolve(path.dirname(entry), '..', 'package.json');
+        return { command: process.execPath, args: [entry, ...args], runtimeFiles: [entry, packageJson] };
       }
     }
     if (/\.cmd$/i.test(command)) throw new Error('Use a Codex executable or node + codex.js; arbitrary .cmd shims are not supported');

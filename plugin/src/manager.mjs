@@ -107,7 +107,7 @@ export class Manager {
     return update;
   }
   async listModels() {
-    await this.client.start();
+    await this.startEngine();
     const data = [];
     let cursor;
     do {
@@ -139,6 +139,14 @@ export class Manager {
   }
   activeCount() {
     return [...this.sessions.values()].filter(s => active.has(s.status)).length;
+  }
+  async startEngine(turnLock) {
+    const otherOperations = this.locks.size - Number(this.locks.has(turnLock));
+    const idle = otherOperations === 0 && this.activeCount() === 0;
+    if (!this.client.refreshRuntime(idle) && turnLock) {
+      throw new Error('Codex was updated. Finish the active turn or operations before starting a new turn. The bridge will reconnect automatically.');
+    }
+    return this.client.start();
   }
   checkAllowed(cwd) {
     return allowedDirectory(cwd, this.config.roots, this.config.allowAnyRoot);
@@ -216,7 +224,7 @@ export class Manager {
       this.locks.set('workspace:' + cwd, true);
       try {
       this.checkWorkspace(cwd);
-      await this.client.start();
+      await this.startEngine('workspace:' + cwd);
       const chosenModel = args.model ?? this.preferences.model ?? null;
       const chosenEffort = args.reasoning_effort ?? this.preferences.reasoning_effort ?? null;
       const chosenTier = args.service_tier !== undefined
@@ -286,8 +294,9 @@ export class Manager {
       // Return the existing conversation id so callers can inspect uncertainty.
     }
   }
-  async ensureLoaded(s) {
-    await this.client.start();
+  async ensureLoaded(s, turnLock) {
+    if (turnLock) await this.startEngine(turnLock);
+    else await this.client.start();
     if (!s.loaded) {
       if (['disconnected', 'unknown'].includes(s.status)) {
         await this.inspectRecovery(s);
@@ -354,7 +363,7 @@ export class Manager {
   async send(args) {
     return this.idempotent('send', args, () => this.locked(args.conversation_id, async () => {
       const s = this.get(args.conversation_id);
-      await this.ensureLoaded(s);
+      await this.ensureLoaded(s, args.mode !== 'steer' ? args.conversation_id : undefined);
       if (args.mode === 'steer' && (args.model || args.reasoning_effort || args.service_tier || args.sandbox)) throw new Error('Change model, effort, speed tier or sandbox on the next turn, not through steer');
       const nextModel = args.model || s.model;
       await this.validateEffort(nextModel, args.reasoning_effort);

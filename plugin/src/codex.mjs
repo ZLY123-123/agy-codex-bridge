@@ -1,8 +1,30 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import { resolveCommand } from './config.mjs';
 import { VERSION } from './version.mjs';
+
+function resolveLaunch(config) {
+  const launch = resolveCommand(config.command, [...config.commandArgs, 'app-server']);
+  const filename = process.platform === 'win32' && !path.extname(launch.command)
+    ? launch.command + '.exe' : launch.command;
+  const candidates = path.basename(launch.command) !== launch.command
+    ? [path.resolve(launch.command)]
+    : (process.env.PATH || '').split(path.delimiter).map(dir => path.resolve(dir, filename));
+  const binary = candidates.find(file => fs.statSync(file, { throwIfNoEntry: false })?.isFile());
+  const executable = binary ? fs.realpathSync.native(binary) : launch.command;
+  const hostName = process.platform === 'win32' ? 'codex-code-mode-host.exe' : 'codex-code-mode-host';
+  const files = binary
+    ? [executable, path.join(path.dirname(executable), hostName), ...(launch.runtimeFiles ?? [])]
+    : [];
+  const identity = JSON.stringify([launch.command, ...files.map(file => {
+    const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+    return [file, stat && [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String)];
+  })]);
+  return { ...launch, identity };
+}
 
 export class CodexClient extends EventEmitter {
   constructor(config) {
@@ -12,6 +34,7 @@ export class CodexClient extends EventEmitter {
     this.sequence = 0;
     this.stderr = '';
     this.readyPromise = null;
+    this.launchIdentity = null;
     this.closed = false;
     this.disposed = false;
     this.generation = 0;
@@ -29,16 +52,21 @@ export class CodexClient extends EventEmitter {
     return this.readyPromise;
   }
   async connect(generation) {
-    const launch = resolveCommand(this.config.command, [...this.config.commandArgs, 'app-server']);
+    const launch = resolveLaunch(this.config);
+    this.launchIdentity = launch.identity;
     this.child = spawn(launch.command, launch.args, {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       env: { ...process.env, CODEX_BRIDGE_CHILD: '1' },
     });
     this.child.stdin.on('error', () => {});
     this.child.stderr.setEncoding('utf8');
-    this.child.stderr.on('data', text => { this.stderr = (this.stderr + text).slice(-6000); });
+    this.stderr = '';
+    this.child.stderr.on('data', text => {
+      if (generation === this.generation) this.stderr = (this.stderr + text).slice(-6000);
+    });
     this.lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
     this.lines.on('line', line => {
+      if (generation !== this.generation) return;
       try { this.receive(JSON.parse(line)); }
       catch (error) { this.emit('diagnostic', `Invalid app-server message: ${error.message}`); }
     });
@@ -51,6 +79,13 @@ export class CodexClient extends EventEmitter {
     });
     this.write({ method: 'initialized', params: {} });
     return result;
+  }
+  refreshRuntime(idle) {
+    // An old App Server can lazily start the replacement host after an npm update.
+    if (this.launchIdentity === null || this.launchIdentity === resolveLaunch(this.config).identity) return true;
+    if (!idle || this.pending.size) return false;
+    this.disconnect(new Error('Codex installation changed; restarting App Server.'));
+    return true;
   }
   write(message) {
     if (this.closed || !this.child?.stdin.writable) throw new Error('Codex app-server is not connected');
@@ -89,6 +124,8 @@ export class CodexClient extends EventEmitter {
     if (this.closed) return;
     this.closed = true;
     this.readyPromise = null;
+    this.launchIdentity = null;
+    this.generation++;
     // A lost response may have followed an applied mutation. Reconnect the
     // transport, but never replay any request automatically.
     for (const item of this.pending.values()) {
@@ -107,6 +144,5 @@ export class CodexClient extends EventEmitter {
   close() {
     this.disposed = true;
     this.disconnect(new Error('Codex client closed'), false);
-    this.generation++;
   }
 }

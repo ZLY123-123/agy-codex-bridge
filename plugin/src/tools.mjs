@@ -167,7 +167,7 @@ export async function dispatch(manager, name, args = {}) {
     case 'codex_models': return manager.listModels();
     case 'codex_preferences': return Object.keys(args).length ? manager.updatePreferences(args) : { preferences: manager.preferences };
     case 'codex_diagnose': {
-      const handshake = await manager.client.start();
+      const handshake = await manager.startEngine();
       return {
         ok: true,
         codex: handshake,
