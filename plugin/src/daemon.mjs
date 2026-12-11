@@ -6,9 +6,12 @@ import { CodexClient } from './codex.mjs';
 import { Manager } from './manager.mjs';
 import { dispatch } from './tools.mjs';
 import { VERSION } from './version.mjs';
+import { processAlive, readExistingRuntime } from './runtime.mjs';
 
 export async function startDaemon(config, client = new CodexClient(config)) {
   await fs.mkdir(config.stateDir, { recursive: true, mode: 0o700 });
+  const existing = await readExistingRuntime(config.stateDir);
+  if (existing && processAlive(existing.pid)) throw new Error('Bridge is already running for this state directory.');
   const manager = new Manager(config, client);
   await manager.load();
   const token = randomBytes(32).toString('hex');
@@ -34,9 +37,14 @@ export async function startDaemon(config, client = new CodexClient(config)) {
         if (bytes > 1024 * 1024) { json(413, { error: 'Request too large' }); return; }
         body += chunk;
       }
+      if (stopping) { json(503, { error: 'Bridge daemon is shutting down' }); return; }
       if (req.url === '/shutdown') {
+        const options = body ? JSON.parse(body) : {};
+        if (options?.idle_only && (manager.activeCount() || manager.locks.size || manager.operations.size)) {
+          json(409, { error: 'Bridge still has active tasks or operations' }); return;
+        }
         json(200, { ok: true });
-        setImmediate(() => close());
+        void close().catch(error => console.error(`Bridge shutdown failed: ${error.message}`));
       } else if (req.url === '/api/tool') {
         const data = JSON.parse(body);
         const result = await dispatch(manager, data.name, data.arguments);
@@ -50,8 +58,9 @@ export async function startDaemon(config, client = new CodexClient(config)) {
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const runtime = { url: `http://127.0.0.1:${server.address().port}`, token, pid: process.pid, startedAt: new Date().toISOString() };
   const filename = path.join(config.stateDir, 'runtime.json');
-  await fs.writeFile(filename + '.tmp', JSON.stringify(runtime), { mode: 0o600 });
-  await fs.rename(filename + '.tmp', filename);
+  const temp = filename + '.' + process.pid + '.tmp';
+  await fs.writeFile(temp, JSON.stringify(runtime), { mode: 0o600 });
+  await fs.rename(temp, filename);
   async function close() {
     if (stopping) return;
     stopping = true;

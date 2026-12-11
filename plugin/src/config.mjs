@@ -1,6 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 
@@ -90,27 +91,100 @@ export function allowedDirectory(cwd, roots, allowAnyRoot = false) {
   return resolved;
 }
 
-// Spawn actual programs without shell interpolation. npm's Windows .cmd shim is
-// replaced with node + its known JS entrypoint, not passed through cmd.exe.
-export function resolveCommand(command, args = [], env = process.env) {
-  if (/\.cmd$/i.test(command) || (process.platform === 'win32' && !path.extname(command))) {
-    const dirs = path.dirname(command) !== '.' ? [path.dirname(command)] : (env.PATH || '').split(path.delimiter);
-    for (const dir of dirs) {
-      const entry = path.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
-      if (['codex', 'codex.cmd'].includes(path.basename(command).toLowerCase()) && fs.existsSync(entry)) {
-        try {
-          const require = createRequire(entry);
-          const platform = process.arch === 'arm64' ? 'arm64' : 'x64';
-          const pkg = require.resolve(`@openai/codex-win32-${platform}/package.json`);
-          const triple = platform === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
-          const binary = path.join(path.dirname(pkg), 'vendor', triple, 'bin', 'codex.exe');
-          if (fs.existsSync(binary)) return { command: binary, args };
-        } catch { /* Older npm layouts use the JS launcher. */ }
-        const packageJson = path.resolve(path.dirname(entry), '..', 'package.json');
-        return { command: process.execPath, args: [entry, ...args], runtimeFiles: [entry, packageJson] };
+function npmLaunch(dir) {
+  const entry = path.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+  if (!fs.existsSync(entry)) return null;
+  try {
+    const require = createRequire(entry);
+    const platform = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const pkg = require.resolve(`@openai/codex-win32-${platform}/package.json`);
+    const triple = platform === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+    const binary = path.join(path.dirname(pkg), 'vendor', triple, 'bin', 'codex.exe');
+    if (fs.existsSync(binary)) return { command: binary, args: [] };
+  } catch { /* Older npm layouts use the JS launcher. */ }
+  return { command: process.execPath, args: [entry], runtimeFiles: [entry, path.resolve(path.dirname(entry), '..', 'package.json')] };
+}
+
+const versions = new Map();
+let desktopPackage;
+
+function installedVersion(launch, env) {
+  const files = [launch.command, ...(launch.runtimeFiles ?? [])];
+  const key = files.join('\0');
+  const signature = files.map(file => {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    return stat && [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+  }).join('|');
+  const cached = versions.get(key);
+  if (cached?.signature === signature && (cached.version || Date.now() - cached.checkedAt < 30000)) return cached.version;
+  const result = spawnSync(launch.command, [...launch.args, '--version'], {
+    env, encoding: 'utf8', windowsHide: true, timeout: 2500,
+  });
+  const match = result.status === 0 && result.stdout.match(/^codex(?:-cli)?\s+(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?/m);
+  const version = match ? [Number(match[1]), Number(match[2]), Number(match[3]), match[4]] : null;
+  versions.set(key, { signature, version, checkedAt: Date.now() });
+  return version;
+}
+
+function compareVersions(a, b) {
+  if (!a || !b) return Number(Boolean(a)) - Number(Boolean(b));
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  if (!a[3] || !b[3]) return Number(!a[3]) - Number(!b[3]);
+  return a[3].localeCompare(b[3], 'en', { numeric: true });
+}
+
+function desktopCodexDirs(env) {
+  if (!env.SystemRoot) return [];
+  if (!desktopPackage || Date.now() - desktopPackage.checkedAt > 60000) {
+    const powershell = path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+      'Get-AppxPackage -Name OpenAI.Codex | ForEach-Object { $_.InstallLocation }'], {
+      env, encoding: 'utf8', windowsHide: true, timeout: 2500,
+    });
+    const dirs = result.status === 0 ? result.stdout.split(/\r?\n/u).map(line => line.trim())
+      .filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, 'app', 'resources')) : [];
+    desktopPackage = { checkedAt: Date.now(), dirs };
+  }
+  return desktopPackage.dirs;
+}
+
+function defaultWindowsLaunch(env) {
+  const dirs = (env.PATH || '').split(path.delimiter);
+  if (env.APPDATA) dirs.push(path.join(env.APPDATA, 'npm'));
+  if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin'));
+  if (env.CODEX_APP_RUNTIME_CLI_PATH) dirs.push(path.dirname(env.CODEX_APP_RUNTIME_CLI_PATH));
+  dirs.push(...desktopCodexDirs(env));
+  let best = null, bestVersion = null, fallback = null;
+  for (const dir of new Set(dirs.filter(dir => path.isAbsolute(dir)))) {
+    const native = path.join(dir, 'codex.exe');
+    const launches = [npmLaunch(dir), fs.existsSync(native) ? { command: native, args: [] } : null];
+    for (const launch of launches.filter(Boolean)) {
+      fallback ??= launch;
+      const version = installedVersion(launch, env);
+      if (version && compareVersions(version, bestVersion) > 0) {
+        best = launch;
+        bestVersion = version;
       }
     }
-    if (/\.cmd$/i.test(command)) throw new Error('Use a Codex executable or node + codex.js; arbitrary .cmd shims are not supported');
+  }
+  return best ?? fallback;
+}
+
+// Resolve Windows npm shims without running a command shell.
+export function resolveCommand(command, args = [], env = process.env) {
+  if (process.platform === 'win32' && command.toLowerCase() === 'codex') {
+    const launch = defaultWindowsLaunch(env);
+    if (launch) return { ...launch, args: [...launch.args, ...args] };
+  }
+  if (/\.cmd$/i.test(command)) {
+    if (path.basename(command).toLowerCase() === 'codex.cmd') {
+      const dirs = path.dirname(command) !== '.' ? [path.resolve(path.dirname(command))] : (env.PATH || '').split(path.delimiter);
+      for (const dir of dirs.filter(dir => path.isAbsolute(dir))) {
+        const launch = npmLaunch(dir);
+        if (launch) return { ...launch, args: [...launch.args, ...args] };
+      }
+    }
+    throw new Error('Use a Codex executable or node + codex.js; arbitrary .cmd shims are not supported');
   }
   return { command, args };
 }

@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { processAlive, readExistingRuntime, sleep } from '../plugin/src/runtime.mjs';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sourceDir = path.join(rootDir, 'plugin');
@@ -25,19 +26,20 @@ function parseArgs(argv) {
 }
 
 async function stopDaemonIfRunning(stateDir) {
-  try {
-    const raw = await fs.readFile(path.join(stateDir, 'runtime.json'), 'utf8');
-    const rt = JSON.parse(raw);
-    if (!rt?.url || !rt?.token) return false;
-    const res = await fetch(rt.url + '/shutdown', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${rt.token}` },
-      signal: AbortSignal.timeout(2000),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  const rt = await readExistingRuntime(stateDir);
+  if (!rt || !processAlive(rt.pid)) return false;
+  const headers = { Authorization: `Bearer ${rt.token}`, 'Content-Type': 'application/json' };
+  const config = await fetch(rt.url + '/config', { headers, signal: AbortSignal.timeout(2000) });
+  if (!config.ok) throw new Error(`Cannot check whether the bridge is idle: HTTP ${config.status}`);
+  if ((await config.json()).activeCount > 0) throw new Error('Bridge has active tasks. Run the installer after they finish.');
+  const res = await fetch(rt.url + '/shutdown', {
+    method: 'POST', headers, body: JSON.stringify({ idle_only: true }), signal: AbortSignal.timeout(2000),
+  });
+  if (!res.ok) throw new Error(`Bridge refused to shut down: HTTP ${res.status}`);
+  const until = Date.now() + 5000;
+  while (Date.now() < until && processAlive(rt.pid)) await sleep(100);
+  if (processAlive(rt.pid)) throw new Error('Bridge is still shutting down. Retry once it exits.');
+  return true;
 }
 
 async function syncDirectory(src, dst) {

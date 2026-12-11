@@ -47,7 +47,7 @@ Codex App Server（代码分析 · 文件修改 · 终端执行 · 上下文与�
 ### 2. 按需 `/codex` 触发与极低闲置开销
 - **按对话开启与退出**：日常普通对话完全由 Antigravity 原生处理；在任意项目发送 **`/codex`** 即开启当前对话的协作模式，发送 **`退出 /codex`** 立即切回 Antigravity 独立处理。
 - **收窄模型上下文占用**：不挂载常驻全局规则；系统提示仅包含 1 条 `/codex` 技能摘要和 9 个 Lazy 核心工具名（`codex_delegate`、`codex_send`、`codex_wait`、`codex_result`、`codex_respond`、`codex_cancel`、`codex_recover`、`codex_list`、`codex_open`），工具 JSON Schema 仅在调用时按需读取。
-- **控制台专用工具隔离**：将实时日志读取（`codex_read`）、模型目录拉取（`codex_models`）、引擎自检（`codex_diagnose`）和偏好保存（`codex_preferences`）标记为 `visibility: ["app"]`，仅供控制台界面内部调用，不进入模型上下文。
+- **控制台专用工具隔离**。全局会话列表（`codex_console_list`）、实时日志（`codex_read`）、模型目录（`codex_models`）、引擎自检（`codex_diagnose`）和偏好设置（`codex_preferences`）供控制台调用。模型用 `codex_list` 按当前项目路径查找会话。
 - **后台进程懒启动**：MCP 进程启动和握手阶段不拉起后台 `daemon` 和 `codex app-server`，仅在首次实际委派任务或控制台主动操作时按需启动。
 
 ### 3. 防污染的分工协议与事实回报
@@ -58,7 +58,7 @@ Codex App Server（代码分析 · 文件修改 · 终端执行 · 上下文与�
 ### 4. GPT 模型、思考深度与 Fast 加速配置
 - **实时模型与思考深度联动**：在控制台展开「配置模型与思考深度」时，直接拉取本机 Codex 账号的实时 `model/list`，按模型代际分组展示（如 `GPT-6.2`、`GPT-6.1` 等），并动态切换每个模型支持的思考深度（`low` / `medium` / `high` / `xhigh` / `max` / `ultra`）。
 - **原生 Fast 加速**：对接 `codex app-server` 的 `thread/start` 与 `turn/start` 原生 `serviceTier: "priority"` 字段，在支持的模型上提供 2x 速度开关。
-- **持久化默认与灵活覆盖**：默认档位与权限策略（`工作区按需审批` / `工作区自动放行` / `完全权限免审批`）均保存在 `${PLUGIN_DATA}/state/preferences.json`，同时提供「允许 Antigravity 按任务复杂度微调思考深度」开关；新派单自动套用默认配置，在聊天中口头指定档位（如换 `gpt-6.2-astra` + `high`）或在同一会话下一轮通过 `codex_send` 调整时即时生效。
+- **持久化默认与灵活覆盖**。默认档位与权限策略保存在 `${PLUGIN_DATA}/state/preferences.json`。新派单直接套用默认配置，用户指定的档位优先。开启自动调档后，桥接会评估派单附带的思考深度建议。
 
 ### 5. 面向监控与会话留存的「Codex 控制台」
 - **原生 MCP App 双入口**：通过 `ui://antigravity-codex/conversation.html` 同时注册右侧面板 `+` 菜单（`aux_pane`）和左侧全局全页（`global`）入口，自动同步 Antigravity 宿主浅色 / 深色主题变量。
@@ -123,7 +123,7 @@ agy-codex-bridge/
     ├── bin/bridge.mjs           # CLI 与 stdio MCP 入口
     ├── src/
     │   ├── mcp.mjs              # MCP 协议层与 MCP App 资源下发
-    │   ├── tools.mjs            # 9 个模型核心工具 + 4 个控制台专用工具
+    │   ├── tools.mjs            # 9 个模型核心工具 + 5 个控制台专用工具
     │   ├── manager.mjs          # 会话持久管理、模型目录与偏好配置
     │   ├── orchestration.mjs    # 工程任务单结构与事实回报格式
     │   ├── results.mjs          # 分层汇报摘要与命令/文件证据提取

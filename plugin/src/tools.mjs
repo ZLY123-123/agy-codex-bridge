@@ -34,6 +34,7 @@ export const TOOLS = [
     title: str('Short task title', { maxLength: 160 }),
     model: str('Optional Codex model override'),
     reasoning_effort: str('Optional reasoning effort override', { maxLength: 40 }),
+    suggested_reasoning_effort: str('Optional effort suggestion used when the Console enables automatic effort adjustments', { maxLength: 40 }),
     service_tier: serviceTier,
     wait_ms: waitMs,
     sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'] },
@@ -80,12 +81,16 @@ export const TOOLS = [
   }, ['conversation_id', 'request_id']),
   tool('codex_cancel', 'Stop the currently running Codex turn (existing edits are kept).', { conversation_id: id }, ['conversation_id']),
   tool('codex_recover', 'Reconnect after a disconnect and inspect the thread state without replay.', { conversation_id: id }, ['conversation_id']),
-  tool('codex_list', 'List delegated Codex sessions and active Console default preferences.', {}, [], true),
+  tool('codex_list', 'Find existing Codex sessions in the current project only.', {
+    cwd: str('Absolute path of the current project workspace.'),
+  }, ['cwd'], true),
 
   // --- Console UI-only tools (hidden from model context) ---
+  tool('codex_console_list', 'List saved conversations and preferences across projects for the Console.', {}, [], true, APP_ONLY),
   tool('codex_read', 'Read full messages and live execution events for the Console detail view.', {
     conversation_id: id,
     after: { type: 'integer', minimum: 0, default: 0 },
+    activity_only: { type: 'boolean', default: false, description: 'Return deduplicated command, file, turn and approval activity.' },
     compact: { type: 'boolean', default: false },
   }, ['conversation_id'], true, APP_ONLY),
   tool('codex_models', 'List live available models, reasoning efforts, and speed tiers from local Codex.', {}, [], true, APP_ONLY),
@@ -157,7 +162,8 @@ export async function dispatch(manager, name, args = {}) {
       return wait_ms && task.mode !== 'steer'
         ? manager.wait({ conversation_id: sent.conversation_id, timeout_ms: Math.max(0, deadline - Date.now()), compact: true }) : sent;
     }
-    case 'codex_list': return manager.list();
+    case 'codex_list': return manager.listProject(args.cwd);
+    case 'codex_console_list': return manager.list();
     case 'codex_read': return manager.read(args);
     case 'codex_result': return manager.result(args);
     case 'codex_recover': return manager.recover(args);

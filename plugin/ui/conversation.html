@@ -500,9 +500,10 @@
   let filter = 'all', searchText = '', projectFilter = '';
   let currentId = vscode?.getState()?.conversation_id ?? null;
   let lastOpenSeq = 0;
-  let managed = [], models = [], modelsLoaded = false;
+  let managed = [], models = [], modelRequest = null;
   let prefs = { model: null, reasoning_effort: null, service_tier: null, allow_dynamic_effort: false, permission_mode: 'workspace-approval' };
   let snapshot = null, events = [], cursor = 0, readVersion = 0, detailTab = 'log';
+  let moreActivity = false;
   let displayedFeed = '', displayedBrief = '', displayedApprovals = '', displayedLog = '';
   let pollTimer = null;
 
@@ -614,6 +615,7 @@
       snapshot = null;
       events = [];
       cursor = 0;
+      moreActivity = false;
       readVersion++;
       displayedFeed = displayedBrief = displayedApprovals = displayedLog = '';
       $('pane-log').replaceChildren();
@@ -704,19 +706,21 @@
     renderPrefSummary();
   }
 
-  async function ensureModelsLoaded() {
-    if (modelsLoaded) { populateModelOptions(); return; }
-    $('pref-model').innerHTML = '<option value="">正在读取本机 Codex 模型…</option>';
-    try {
-      const res = await callTool('codex_models');
+  function refreshModels() {
+    if (modelRequest) return modelRequest;
+    if (!models.length) $('pref-model').innerHTML = '<option value="">正在读取本机 Codex 模型…</option>';
+    $('pref-save-btn').disabled = true;
+    modelRequest = callTool('codex_models').then(res => {
       models = res.data || [];
       if (res.preferences) prefs = res.preferences;
-      modelsLoaded = true;
       populateModelOptions();
-    } catch (err) {
-      $('pref-model').innerHTML = '<option value="">读取失败，请点右上角「刷新」重试</option>';
+      $('pref-save-btn').disabled = false;
+    }).catch(err => {
+      if (!models.length) $('pref-model').innerHTML = '<option value="">读取失败，请点右上角「刷新」重试</option>';
+      $('pref-save-btn').disabled = !models.length;
       throw err;
-    }
+    }).finally(() => { modelRequest = null; });
+    return modelRequest;
   }
 
   function updateHeaderStatus(connected = true) {
@@ -944,28 +948,30 @@
     return ev.type;
   }
 
+  function mergeActivity(batch) {
+    const rows = new Map(events.map(ev => [ev.activity_id, ev]));
+    for (const ev of batch) rows.set(ev.activity_id, ev);
+    events = [...rows.values()].sort((a, b) => a.cursor - b.cursor).slice(-200);
+  }
+
   function renderLog() {
-    const relevant = events.filter(ev =>
-      ['turn/started', 'turn/completed', 'approval_requested', 'approval_auto_accepted'].includes(ev.type)
-      || (['item/started', 'item/completed'].includes(ev.type) && ['fileChange', 'commandExecution'].includes(ev.data?.item?.type))
-    );
-    $('event-count').textContent = relevant.length ? ` (${relevant.length})` : '';
+    $('event-count').textContent = events.length ? ` (${events.length})` : '';
     if (detailTab !== 'log') return;
-    const sig = relevant.map(ev => ev.cursor).join(',');
+    const sig = events.map(ev => ev.cursor).join(',');
     if (sig && sig === displayedLog) return;
     displayedLog = sig;
-    const opened = new Set(Array.from($('pane-log').querySelectorAll('details[open]'), d => d.dataset.cursor));
-    $('pane-log').replaceChildren(...relevant.slice().reverse().map(ev => {
+    const opened = new Set(Array.from($('pane-log').querySelectorAll('details[open]'), d => d.dataset.activityId));
+    $('pane-log').replaceChildren(...events.slice().reverse().map(ev => {
       const details = el('details', 'log-row');
-      details.dataset.cursor = ev.cursor;
-      details.open = opened.has(String(ev.cursor));
+      details.dataset.activityId = ev.activity_id;
+      details.open = opened.has(ev.activity_id);
       details.append(
-        el('summary', '', `${formatTime(ev.at)}  ${eventLabel(ev)}`),
+        el('summary', '', `${formatTime(ev.at)}  ${eventLabel(ev)}`.trim()),
         el('pre', '', JSON.stringify(ev.data, null, 2))
       );
       return details;
     }));
-    if (!relevant.length) {
+    if (!events.length) {
       $('pane-log').append(el('p', 'muted small', '当前会话暂无命令或文件改动记录。'));
     }
   }
@@ -1060,7 +1066,7 @@
   }
 
   async function updateList() {
-    const res = await callTool('codex_list');
+    const res = await callTool('codex_console_list');
     managed = res.conversations || [];
     if (res.preferences) prefs = res.preferences;
     renderMonitor();
@@ -1075,19 +1081,19 @@
     const id = currentId, ver = ++readVersion;
     let res;
     for (let i = 0; i < 6; i++) {
-      res = await callTool('codex_read', { conversation_id: id, after: cursor });
+      res = await callTool('codex_read', { conversation_id: id, after: cursor, activity_only: true });
       if (currentId !== id || ver !== readVersion) return;
-      events.push(...(res.events || []));
-      events = events.slice(-120);
+      mergeActivity(res.events || []);
+      moreActivity = Boolean(res.has_more);
       if (res.next_cursor > cursor) cursor = res.next_cursor;
-      else break;
-      if (!res.has_more) break;
+      else { moreActivity = false; break; }
+      if (!moreActivity) break;
     }
     if (res) renderDetail(res);
   }
 
   function hasActiveWork() {
-    return managed.some(s => openStatus.has(s.status)) || (snapshot && openStatus.has(snapshot.status));
+    return moreActivity || managed.some(s => openStatus.has(s.status)) || (snapshot && openStatus.has(snapshot.status));
   }
 
   function schedulePoll() {
@@ -1105,7 +1111,9 @@
     refreshing = true;
     try {
       await updateList();
-      if (currentId && (force || !snapshot || openStatus.has(snapshot.status))) {
+      const latest = managed.find(s => s.conversation_id === currentId);
+      if (currentId && (force || moreActivity || !snapshot || openStatus.has(snapshot.status)
+          || (latest && (latest.updated_at !== snapshot.updated_at || latest.status !== snapshot.status)))) {
         await refreshCurrent();
       }
     } catch (err) {
@@ -1146,9 +1154,7 @@
   $('refresh-btn').onclick = () => {
     clearError();
     void refresh(true);
-    if (!$('pref-panel').hidden && !modelsLoaded) {
-      void ensureModelsLoaded().catch(showError);
-    }
+    if (!$('pref-panel').hidden) void refreshModels().catch(showError);
   };
   $('diagnose-btn').onclick = () => runAction($('diagnose-btn'), '检查中…', async () => {
     const res = await callTool('codex_diagnose');
@@ -1164,7 +1170,7 @@
     $('pref-toggle-btn').setAttribute('aria-expanded', String(opening));
     $('pref-toggle-btn').textContent = opening ? '收起配置 ▴' : '配置模型与思考深度 ▾';
     if (opening) {
-      try { await ensureModelsLoaded(); } catch (err) { showError(err); }
+      try { await refreshModels(); } catch (err) { showError(err); }
     }
   };
   $('pref-cancel-btn').onclick = () => {

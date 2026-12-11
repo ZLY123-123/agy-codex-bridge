@@ -10,8 +10,17 @@ export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function readRuntime(stateDir) {
   const value = JSON.parse(await fs.readFile(path.join(stateDir, 'runtime.json'), 'utf8'));
   const url = new URL(value.url);
-  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || !/^[a-f0-9]{64}$/.test(value.token)) throw new Error('Invalid bridge discovery file');
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || !/^[a-f0-9]{64}$/.test(value.token)
+      || !Number.isInteger(value.pid) || value.pid < 1) throw new Error('Invalid bridge discovery file');
   return value;
+}
+export async function readExistingRuntime(stateDir) {
+  try { return await readRuntime(stateDir); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+export function processAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { if (error.code === 'ESRCH') return false; throw error; }
 }
 export async function api(runtime, name, args = {}, signal) {
   const defaultWait = name === 'codex_wait' && args?.compact ? DEFAULT_WAIT_MS : 0;
@@ -55,8 +64,19 @@ export async function ensureRuntime(config) {
   }
   if (!ownsLock) throw new Error(`Bridge startup lock is busy: ${lockDir}. If a previous startup crashed, remove only this empty startup.lock directory.`);
   try {
-    try { const r = await readRuntime(config.stateDir); if (await health(r) && await reuseOrReplace(r, config, true)) return r; }
-    catch (e) { if (e.message.startsWith('Bridge is already')) throw e; }
+    const existing = await readExistingRuntime(config.stateDir);
+    if (existing && processAlive(existing.pid)) {
+      let reachable = await health(existing);
+      for (let attempt = 0; !reachable && attempt < 2 && processAlive(existing.pid); attempt++) {
+        await sleep(150);
+        reachable = await health(existing);
+      }
+      if (reachable) {
+        if (await reuseOrReplace(existing, config, true)) return existing;
+      } else if (processAlive(existing.pid)) {
+        throw new Error('Bridge is already running but did not respond. Refresh to reconnect to the existing daemon.');
+      }
+    }
     const args = [entrypoint, 'daemon', '--state-dir', config.stateDir, '--codex', config.command,
       '--request-timeout', String(config.requestTimeout)];
     if (config.allowAnyRoot) args.push('--allow-any-root');
@@ -75,11 +95,13 @@ export async function ensureRuntime(config) {
       catch (e) { if (e.message.startsWith('Bridge is already')) throw e; }
       await sleep(150);
     }
+    child.kill();
     throw new Error(`Bridge daemon did not start. See ${path.join(config.stateDir, 'daemon.log')}`);
   } finally { await fs.rmdir(lockDir); }
 }
 async function readConfig(runtime) {
   const res = await fetch(runtime.url + '/config', { headers: { Authorization: `Bearer ${runtime.token}` }, signal: AbortSignal.timeout(2000) });
+  if (!res.ok) throw new Error(`Cannot read bridge configuration: HTTP ${res.status}`);
   return res.json();
 }
 function configMatches(actual, config) {
@@ -96,11 +118,14 @@ async function reuseOrReplace(runtime, config, canShutdown = false) {
   if ((actual.activeCount ?? 0) > 0) {
     throw new Error(`Bridge is already running with ${actual.activeCount} active task(s) and different configuration or version. Finish or cancel them before switching.`);
   }
-  try {
-    await fetch(runtime.url + '/shutdown', { method: 'POST', headers: { Authorization: `Bearer ${runtime.token}` }, signal: AbortSignal.timeout(2000) });
-  } catch { /* Old daemon may already be exiting. */ }
+  const response = await fetch(runtime.url + '/shutdown', {
+    method: 'POST', headers: { Authorization: `Bearer ${runtime.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ idle_only: true }), signal: AbortSignal.timeout(2000),
+  });
+  if (!response.ok) throw new Error(`Bridge is already running and refused to shut down: HTTP ${response.status}`);
   const until = Date.now() + 3000;
-  while (Date.now() < until && await health(runtime)) await sleep(100);
+  while (Date.now() < until && processAlive(runtime.pid)) await sleep(100);
+  if (processAlive(runtime.pid)) throw new Error('Bridge is already shutting down. Refresh after the previous daemon exits.');
   return false;
 }
 async function checkConfig(runtime, config) {

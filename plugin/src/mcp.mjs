@@ -60,7 +60,7 @@ export async function serveMcp(config, input = process.stdin, output = process.s
               const args = { ...inputArgs };
               if (name === 'codex_delegate') args.wait_ms ??= DEFAULT_WAIT_MS;
               if (name === 'codex_wait') args.compact ??= true;
-              const retryableRead = new Set(['codex_open', 'codex_list', 'codex_read', 'codex_result', 'codex_models', 'codex_diagnose']);
+              const retryableRead = new Set(['codex_open', 'codex_list', 'codex_console_list', 'codex_read', 'codex_result', 'codex_models', 'codex_diagnose']);
               const callDaemon = async () => {
                 if (!runtime || !await health(runtime)) runtime = await ensureRuntime(config);
                 return api(runtime, name, args);

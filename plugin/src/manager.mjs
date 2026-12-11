@@ -5,6 +5,7 @@ import { allowedDirectory, DEFAULT_WAIT_MS } from './config.mjs';
 import { coordinationState } from './orchestration.mjs';
 import { compactResult, resultPage, resultSnapshot, observedEvidence } from './results.mjs';
 import { updateBrief } from './tasks.mjs';
+import { loadActivity, recordActivity } from './activity.mjs';
 
 const active = new Set(['running', 'starting', 'waiting_approval', 'unknown']);
 const approvalMethods = new Set([
@@ -64,6 +65,7 @@ export class Manager {
     try {
       const data = JSON.parse(await fs.readFile(path.join(this.config.stateDir, 'sessions.json'), 'utf8'));
       for (const session of data.sessions || []) {
+        loadActivity(session);
         session.loaded = false;
         session.pendingRequests = [];
         if (session.brief) updateBrief(session, session.brief);
@@ -86,7 +88,7 @@ export class Manager {
   }
   async savePreferences(preferences) {
     const filename = path.join(this.config.stateDir, 'preferences.json');
-    const temp = filename + '.tmp';
+    const temp = filename + '.' + process.pid + '.tmp';
     await fs.mkdir(this.config.stateDir, { recursive: true, mode: 0o700 });
     await fs.writeFile(temp, JSON.stringify(preferences, null, 2) + '\n', { mode: 0o600 });
     await fs.rename(temp, filename);
@@ -121,16 +123,17 @@ export class Manager {
   save() {
     this.flushChain = this.flushChain.catch(() => {}).then(async () => {
       const filename = path.join(this.config.stateDir, 'sessions.json');
-      const temp = filename + '.tmp';
+      const temp = filename + '.' + process.pid + '.tmp';
       await fs.writeFile(temp, JSON.stringify({ version: 1, sessions: [...this.sessions.values()] }), { mode: 0o600 });
       await fs.rename(temp, filename);
     });
     this.flushChain.catch(error => { console.error(`Session persistence failed: ${error.message}`); });
     return this.flushChain;
   }
-  event(s, type, data = {}) {
+  event(s, type, data = {}, activityData = data) {
     if (this.closing) return;
     s.updatedAt = new Date().toISOString();
+    recordActivity(s, type, activityData, s.updatedAt);
     s.events.push({ cursor: ++s.cursor, type, data, at: s.updatedAt });
     if (s.events.length > 400) s.events.splice(0, s.events.length - 400);
     if (s.messages.length > 800) s.messages.splice(0, s.messages.length - 800);
@@ -217,6 +220,14 @@ export class Manager {
       allowed_roots: this.config.roots, allow_any_root: Boolean(this.config.allowAnyRoot),
       recent_cwds: recentCwds, preferences: this.preferences };
   }
+  listProject(directory) {
+    const cwd = this.checkAllowed(directory);
+    const conversations = [...this.sessions.values()]
+      .filter(s => path.relative(cwd, s.cwd) === '')
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(s => this.summary(s));
+    return { cwd, conversations };
+  }
   async start(args) {
     return this.idempotent('start', args, async () => {
       const cwd = this.checkAllowed(args.cwd);
@@ -226,7 +237,7 @@ export class Manager {
       this.checkWorkspace(cwd);
       await this.startEngine('workspace:' + cwd);
       const chosenModel = args.model ?? this.preferences.model ?? null;
-      const chosenEffort = args.reasoning_effort ?? this.preferences.reasoning_effort ?? null;
+      let chosenEffort = args.reasoning_effort ?? this.preferences.reasoning_effort ?? null;
       const chosenTier = args.service_tier !== undefined
         ? (args.service_tier === 'priority' ? 'priority' : null)
         : (this.preferences.service_tier ?? null);
@@ -240,11 +251,14 @@ export class Manager {
       });
       if (!result.thread?.id) throw new Error('Codex did not return a thread id');
       const effectiveModel = chosenModel || result.model || null;
-      await this.validateEffort(effectiveModel, chosenEffort);
+      const suggested = args.reasoning_effort === undefined && this.preferences.allow_dynamic_effort
+        ? args.suggested_reasoning_effort : null;
+      if (suggested && await this.validateEffort(effectiveModel, suggested, true)) chosenEffort = suggested;
+      else await this.validateEffort(effectiveModel, chosenEffort);
       const now = new Date().toISOString();
       const s = { id: randomUUID(), threadId: result.thread.id, cwd, model: effectiveModel, sandbox: chosenSandbox, approvalPolicy: perm.approvalPolicy,
         title: args.title || args.prompt.slice(0, 60), status: 'idle', createdAt: now, updatedAt: now,
-        turnId: null, cursor: 0, messages: [], events: [], pendingRequests: [], receipts: [], loaded: true,
+        turnId: null, cursor: 0, activityCursor: 0, activity: [], messages: [], events: [], pendingRequests: [], receipts: [], loaded: true,
         brief: null, evidence: [], reasoningEffort: chosenEffort || null, serviceTier: chosenTier || null };
       if (args.brief) updateBrief(s, args.brief);
       this.sessions.set(s.id, s);
@@ -311,7 +325,7 @@ export class Manager {
       this.hydrate(s, result.thread);
     }
   }
-  async validateEffort(model, effort) {
+  async validateEffort(model, effort, optional = false) {
     if (!effort) return;
     let cursor;
     do {
@@ -319,12 +333,14 @@ export class Manager {
       const selected = (catalog.data || []).find(m => m.model === model || m.id === model);
       if (selected) {
         const supported = (selected.supportedReasoningEfforts || []).map(x => x.reasoningEffort);
-        if (!supported.includes(effort)) throw new Error(`Model ${model} does not support reasoning_effort=${effort} (supported: ${supported.join(', ')}).`);
-        return;
+        if (supported.includes(effort)) return true;
+        if (optional) return false;
+        throw new Error(`Model ${model} does not support reasoning_effort=${effort} (supported: ${supported.join(', ')}).`);
       }
       if (catalog.nextCursor === cursor) break;
       cursor = catalog.nextCursor;
     } while (cursor);
+    if (optional) return false;
     throw new Error(`Model ${model} was not found in the Codex model catalog.`);
   }
   async inspectRecovery(s) {
@@ -415,16 +431,17 @@ export class Manager {
   open(args = {}) {
     if (args.conversation_id) this.openConversation = this.get(args.conversation_id).id;
     this.openSequence++;
-    return { ...this.list(), conversation_id: this.openConversation };
+    return { open_sequence: this.openSequence, conversation_id: this.openConversation };
   }
   read(args) {
     const s = this.get(args.conversation_id);
     if (args.compact) return { ...this.summary(s), brief: s.brief || null, next_cursor: s.cursor, has_more: false, events_omitted: true };
     const after = args.after ?? 0;
-    const events = bounded(s.events.filter(e => e.cursor > after).slice(0, 100), 100000);
-    const oldest = s.events[0]?.cursor ?? 0;
+    const source = args.activity_only ? s.activity : s.events;
+    const events = bounded(source.filter(e => e.cursor > after).slice(0, 100), 100000);
+    const oldest = source[0]?.cursor ?? 0;
     return { ...this.summary(s), brief: s.brief || null, messages: bounded(s.messages.slice(-150), 180000, true), events,
-      next_cursor: events.at(-1)?.cursor ?? after, has_more: events.length > 0 && events.at(-1).cursor < s.cursor,
+      next_cursor: events.at(-1)?.cursor ?? after, has_more: events.length > 0 && events.at(-1).cursor < source.at(-1).cursor,
       truncated: after > 0 && after < oldest - 1 };
   }
   async wait(args) {
@@ -578,7 +595,7 @@ export class Manager {
     // Keep useful execution events; omit reasoning deltas and bound each payload.
     if (!msg.method.includes('reasoning') && !msg.method.includes('Reasoning')) {
       const serialized = JSON.stringify(p);
-      this.event(s, msg.method, serialized.length > 16000 ? { preview: serialized.slice(0, 16000), truncated: true } : p);
+      this.event(s, msg.method, serialized.length > 16000 ? { preview: serialized.slice(0, 16000), truncated: true } : p, p);
     }
   }
   async close() {
