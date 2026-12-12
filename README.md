@@ -2,6 +2,8 @@
 
 **简体中文** | [English](README_EN.md)
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/zly123-123-agy-codex-bridge-vvykz9?v=14ebd3e1feab3487b8ef356dec348f11)](https://m8ven.ai/mcp/zly123-123-agy-codex-bridge-vvykz9?s=readme)
+
 Google Antigravity 全局插件，通过 MCP 桥接本机 **OpenAI Codex App Server**，让 **Antigravity（Gemini）** 与 **Codex（GPT）** 在同一个窗口内按各自长板协同工作。
 
 Antigravity × Codex Bridge is an independent MCP integration for Google Antigravity and OpenAI Codex, with persistent sessions, on-demand task delegation, live monitoring, approvals and model configuration.
