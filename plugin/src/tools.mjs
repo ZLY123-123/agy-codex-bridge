@@ -7,11 +7,11 @@ const prompt = str('Follow-up or steering instruction', { maxLength: 100000 });
 const requestId = str('Stable retry key', { maxLength: 200 });
 const waitMs = { type: 'integer', minimum: 0, maximum: MAX_WAIT_MS };
 const serviceTier = { type: 'string', enum: ['standard', 'priority'], description: 'Response speed tier: standard or priority (Fast)' };
-function tool(name, description, properties, required = [], readOnly = false, meta = undefined) {
+function tool(name, description, properties, required, annotations, meta) {
   return {
     name, description,
     inputSchema: { type: 'object', properties, required, additionalProperties: false },
-    annotations: { readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: true },
+    annotations,
     ...(meta ? { _meta: meta } : {}),
   };
 }
@@ -19,7 +19,9 @@ const APP_ONLY = { ui: { visibility: ['app'] } };
 
 export const TOOLS = [
   // --- Model-facing core tools (9 lean tools) ---
-  tool('codex_open', 'Open the Codex Console panel.', { conversation_id: id }, [], false, {
+  tool('codex_open', 'Open the Codex Console panel.', { conversation_id: id }, [], {
+    readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false,
+  }, {
     ui: { resourceUri: UI_URI, visibility: ['model', 'app'] },
     'com.google.antigravity/ui': {
       entrypoints: [
@@ -39,7 +41,9 @@ export const TOOLS = [
     wait_ms: waitMs,
     sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'] },
     request_id: requestId,
-  }, ['brief', 'request_id']),
+  }, ['brief', 'request_id'], {
+    readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true,
+  }),
   tool('codex_send', 'Continue or steer an existing delegated Codex conversation.', {
     conversation_id: id, prompt,
     mode: { type: 'string', enum: ['next', 'steer'], default: 'next' },
@@ -50,19 +54,25 @@ export const TOOLS = [
     service_tier: serviceTier,
     wait_ms: waitMs,
     sandbox: { type: 'string', enum: ['read-only', 'workspace-write', 'danger-full-access'] },
-  }, ['conversation_id', 'prompt', 'request_id']),
+  }, ['conversation_id', 'prompt', 'request_id'], {
+    readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true,
+  }),
   tool('codex_wait', 'Wait locally for a Codex task to finish or request approval (300s compact default, 540s maximum).', {
     conversation_id: id,
     after: { type: 'integer', minimum: 0, default: 0 },
     timeout_ms: waitMs,
     compact: { type: 'boolean', description: 'Use false for raw streaming events.' },
-  }, ['conversation_id'], true),
+  }, ['conversation_id'], {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  }),
   tool('codex_result', 'Read the full output page when the compact report misses a concrete detail.', {
     conversation_id: id,
     offset: { type: 'integer', minimum: 0, default: 0 },
     limit: { type: 'integer', minimum: 1, maximum: 24000, default: 12000 },
     report_id: str('report.report_id from page 1 when offset > 0'),
-  }, ['conversation_id'], true),
+  }, ['conversation_id'], {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  }),
   tool('codex_respond', 'Answer a pending Codex approval or question within user authorization.', {
     conversation_id: id,
     request_id: str('Exact pending request_id'),
@@ -78,30 +88,48 @@ export const TOOLS = [
         additionalProperties: false,
       },
     },
-  }, ['conversation_id', 'request_id']),
-  tool('codex_cancel', 'Stop the currently running Codex turn (existing edits are kept).', { conversation_id: id }, ['conversation_id']),
-  tool('codex_recover', 'Reconnect after a disconnect and inspect the thread state without replay.', { conversation_id: id }, ['conversation_id']),
+  }, ['conversation_id', 'request_id'], {
+    readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true,
+  }),
+  tool('codex_cancel', 'Stop the currently running Codex turn (existing edits are kept).', { conversation_id: id }, ['conversation_id'], {
+    readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false,
+  }),
+  tool('codex_recover', 'Reconnect after a disconnect and inspect the thread state without replay.', { conversation_id: id }, ['conversation_id'], {
+    readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false,
+  }),
   tool('codex_list', 'Find existing Codex sessions in the current project only.', {
     cwd: str('Absolute path of the current project workspace.'),
-  }, ['cwd'], true),
+  }, ['cwd'], {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  }),
 
   // --- Console UI-only tools (hidden from model context) ---
-  tool('codex_console_list', 'List saved conversations and preferences across projects for the Console.', {}, [], true, APP_ONLY),
+  tool('codex_console_list', 'List saved conversations and preferences across projects for the Console.', {}, [], {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  }, APP_ONLY),
   tool('codex_read', 'Read full messages and live execution events for the Console detail view.', {
     conversation_id: id,
     after: { type: 'integer', minimum: 0, default: 0 },
     activity_only: { type: 'boolean', default: false, description: 'Return deduplicated command, file, turn and approval activity.' },
     compact: { type: 'boolean', default: false },
-  }, ['conversation_id'], true, APP_ONLY),
-  tool('codex_models', 'List live available models, reasoning efforts, and speed tiers from local Codex.', {}, [], true, APP_ONLY),
-  tool('codex_diagnose', 'Check local Codex App Server handshake without spending tokens.', {}, [], true, APP_ONLY),
+  }, ['conversation_id'], {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  }, APP_ONLY),
+  tool('codex_models', 'List live available models, reasoning efforts, and speed tiers from local Codex.', {}, [], {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true,
+  }, APP_ONLY),
+  tool('codex_diagnose', 'Check local Codex App Server handshake without spending tokens.', {}, [], {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  }, APP_ONLY),
   tool('codex_preferences', 'Read or update persisted default model, reasoning effort, speed tier, and permission mode for delegated tasks.', {
     model: { type: ['string', 'null'], description: 'Default Codex model id, or null to follow local Codex config' },
     reasoning_effort: { type: ['string', 'null'], description: 'Default reasoning effort, or null to follow model default' },
     service_tier: { type: ['string', 'null'], enum: ['priority', null], description: 'priority for Fast mode, or null for standard speed' },
     allow_dynamic_effort: { type: 'boolean', description: 'Whether Antigravity may adjust reasoning effort by task complexity' },
     permission_mode: { type: 'string', enum: ['workspace-approval', 'workspace-auto', 'full-access'], description: 'Sandbox and approval mode' },
-  }, [], false, APP_ONLY),
+  }, [], {
+    readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false,
+  }, APP_ONLY),
 ];
 
 export function validate(schema, value, at = 'arguments') {
