@@ -83,7 +83,32 @@ Codex App Server（代码分析 · 文件修改 · 终端执行 · 上下文与�
 
 ## 安装与使用
 
-### 环境要求
+### 独立启动 MCP（stdio）
+
+在仓库根目录用 Node.js 22+ 直接启动，运行时仅使用 Node.js 内置模块。
+
+```sh
+node .
+```
+
+`npm start` 和 `node plugin/bin/bridge.mjs` 使用相同入口。服务从标准输入逐行读取 JSON-RPC 消息，标准输出只写协议响应。启动后等待客户端握手，关闭标准输入即可结束连接。仓库级 `.npmrc` 将 npm 日志级别设为 `silent`，让启动信息留在协议流之外。
+
+接入其他 MCP 客户端时，将示例中的仓库和项目路径替换为本机绝对路径。
+
+```json
+{
+  "mcpServers": {
+    "agy-codex-bridge": {
+      "command": "node",
+      "args": ["/path/to/agy-codex-bridge", "--allow-root", "/path/to/project"]
+    }
+  }
+}
+```
+
+默认只允许启动时的工作目录。可重复传入 `--allow-root` 指定项目，使用 `--state-dir` 为不同配置隔离状态。握手和工具发现只需要 Node.js。运行 `node --test tests/stdio.test.mjs` 可验证初始化、14 个工具的发现、连接检查和退出。实际派单使用本机已登录的 Codex CLI。
+
+### Antigravity 插件环境要求
 - Windows / Node.js 22+
 - Google Antigravity 桌面端（2.34+）
 - 已登录本机账号的 OpenAI Codex CLI（可通过 `codex login status` 确认）

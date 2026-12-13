@@ -1,0 +1,20 @@
+{
+  "name": "agy-codex-bridge",
+  "version": "0.4.5",
+  "private": true,
+  "description": "Local MCP stdio server for delegating engineering tasks to Codex App Server from Antigravity.",
+  "license": "MIT",
+  "repository": "github:ZLY123-123/agy-codex-bridge",
+  "type": "module",
+  "main": "./plugin/bin/bridge.mjs",
+  "bin": {
+    "agy-codex-bridge": "./plugin/bin/bridge.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node ./plugin/bin/bridge.mjs",
+    "test": "node --test"
+  }
+}

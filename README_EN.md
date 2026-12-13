@@ -84,7 +84,32 @@ Optional flags include `--state-dir PATH` and `--timeout-sec N`. See the [Codex 
 
 ## Installation
 
-### Requirements
+### Standalone MCP server (stdio)
+
+Run from the repository root with Node.js 22 or later. The server uses only built-in Node.js modules.
+
+```sh
+node .
+```
+
+`npm start` and `node plugin/bin/bridge.mjs` use the same entry point. The process waits for newline-delimited JSON-RPC on stdin, reserves stdout for protocol responses and exits on EOF. The project-level `.npmrc` sets npm logging to `silent` to keep startup banners out of the protocol stream.
+
+For other MCP clients, replace the repository and project paths with absolute paths on your machine.
+
+```json
+{
+  "mcpServers": {
+    "agy-codex-bridge": {
+      "command": "node",
+      "args": ["/path/to/agy-codex-bridge", "--allow-root", "/path/to/project"]
+    }
+  }
+}
+```
+
+The default allowed root is the process working directory. Repeat `--allow-root` for additional projects and use separate `--state-dir` directories for distinct configurations. Initialization and discovery require only Node.js. Run `node --test tests/stdio.test.mjs` to check initialization, discovery of all 14 tools, ping and shutdown. Delegated work uses a locally authenticated Codex CLI.
+
+### Antigravity plugin requirements
 
 - Windows with Node.js 22 or later
 - Google Antigravity desktop app 2.34 or later
