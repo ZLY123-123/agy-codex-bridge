@@ -58,7 +58,9 @@ function workerReport(text) {
       };
     }
   } catch { /* Native and older Codex threads may contain plain text. */ }
-  return { text: excerpt(text, 2400) };
+  // Keep free-form commentary in the full record. Surface the evidence in
+  // compactResult and let the caller explicitly request the original text.
+  return { text: '', unstructured: true };
 }
 
 export function compactResult(s) {

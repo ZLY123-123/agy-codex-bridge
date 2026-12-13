@@ -42,10 +42,16 @@ Unlike a one-shot Codex CLI command wrapper, the bridge communicates with Codex 
 
 - Enter `/codex` to enable collaboration for the current conversation. Enter `退出 /codex` to return to Antigravity-only mode.
 - The plugin exposes nine lazy model-facing tools: `codex_delegate`, `codex_send`, `codex_wait`, `codex_result`, `codex_respond`, `codex_cancel`, `codex_recover`, `codex_list` and `codex_open`.
-- Four UI-only tools handle log reading, model discovery, diagnostics and preferences: `codex_read`, `codex_models`, `codex_diagnose` and `codex_preferences`.
+- Five console tools handle cross-project history, logs, models, diagnostics and preferences (`codex_console_list`, `codex_read`, `codex_models`, `codex_diagnose` and `codex_preferences`). The model uses `codex_list` with the current project directory.
+- Windows checks registered desktop packages alongside the CLI. The idle bridge reconnects when sign-in metadata changes. Diagnostics and new turns probe ChatGPT access. A 401 before submission triggers one idle reconnect and credential refresh through Codex. A persistent 401 stops submission.
 - The daemon and Codex App Server start only when a delegated task or console operation actually requires them.
 
 ### Structured delegation and factual reports
+
+- A simple task needs just `brief.goal`. For a new thread, include essential background, agreed steps, scope, constraints and acceptance checks. Keep hypotheses separate.
+- Use `codex_send` for changes, `mode: rework` for observed failures and retests, and `steer` for a running turn. A partial brief replaces the supplied fields, including whole lists. The console retains the merged brief.
+- After a disconnect, inspect the original thread with `codex_recover`. For a replacement thread include a self-contained brief and `brief.handoff` describing confirmed progress, uncertain actions and remaining work.
+- Each turn requests a structured summary, actual checks and concrete blockers. Compact reports include observed command and file evidence. Read the full record with `codex_result` when the response carries `unstructured: true`.
 
 - Task types are scoped to implementation, bug fixes, verification and review. Antigravity remains responsible for design and decision-making.
 - Delegation and compact waiting default to five minutes, with a maximum of nine minutes per call. Completion, questions and approval requests return immediately.
@@ -107,6 +113,10 @@ After installation, manage **Codex Bridge** (`agy-codex-bridge`) under **Customi
 2. Open the model configuration section, choose a model, reasoning effort and Fast setting, and save your defaults.
 3. Discuss the requirements and design with Antigravity. When implementation, debugging or testing is needed, Antigravity delegates the engineering task with the current workspace path. Follow progress and approvals in the console.
 4. Enter `退出 /codex` to switch back to Antigravity-only mode.
+
+## Tests
+
+Run `node --test tests/*.test.mjs` from the repository root. The suite uses isolated directories and simulated Codex servers. It exercises all 14 tools over JSON-RPC and checks the explicit boolean values of `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` for each tool. Windows also runs the desktop discovery and timeout fallback test.
 
 ## Repository structure
 

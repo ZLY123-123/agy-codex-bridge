@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { allowedDirectory, DEFAULT_WAIT_MS } from './config.mjs';
-import { coordinationState } from './orchestration.mjs';
+import { buildFollowUpPrompt, coordinationState, REPORT_SCHEMA } from './orchestration.mjs';
 import { compactResult, resultPage, resultSnapshot, observedEvidence } from './results.mjs';
 import { updateBrief } from './tasks.mjs';
 import { loadActivity, recordActivity } from './activity.mjs';
@@ -143,13 +143,25 @@ export class Manager {
   activeCount() {
     return [...this.sessions.values()].filter(s => active.has(s.status)).length;
   }
-  async startEngine(turnLock) {
-    const otherOperations = this.locks.size - Number(this.locks.has(turnLock));
-    const idle = otherOperations === 0 && this.activeCount() === 0;
-    if (!this.client.refreshRuntime(idle) && turnLock) {
-      throw new Error('Codex was updated. Finish the active turn or operations before starting a new turn. The bridge will reconnect automatically.');
+  async startEngine(turnLock, verifyAccess = Boolean(turnLock)) {
+    const idle = () => this.locks.size === Number(this.locks.has(turnLock)) && this.activeCount() === 0;
+    // Console model queries and diagnostics should see a just-installed desktop update.
+    const canSwitch = idle();
+    if (!this.client.refreshRuntime(canSwitch, canSwitch && !turnLock) && turnLock) {
+      throw new Error('Codex 版本或登录状态已变化，请等当前任务结束后再派单。');
     }
-    return this.client.start();
+    let handshake = await this.client.start();
+    if (!verifyAccess) return handshake;
+    let access = await this.client.checkAccess();
+    // Let Codex refresh its own credentials once, before any thread or turn mutation.
+    if (access === 'unauthorized' && this.client.refreshRuntime(idle())) {
+      handshake = await this.client.start();
+      access = await this.client.checkAccess(true);
+      if (access === 'unverified') throw new Error('Codex 重新连接后仍需确认授权，请运行自检。');
+    }
+    if (access === 'unauthorized') throw new Error('Codex 工作空间授权失败（401）。请在官方 Codex 中确认当前工作空间和登录状态，再运行自检。');
+    if (access === 'signed_out') throw new Error('请先在官方 Codex 中登录并选择工作空间，再运行自检。');
+    return { ...handshake, access };
   }
   checkAllowed(cwd) {
     return allowedDirectory(cwd, this.config.roots, this.config.allowAnyRoot);
@@ -291,6 +303,7 @@ export class Manager {
       const perm = resolvePermissions(this.preferences.permission_mode);
       const result = await this.client.request('turn/start', {
         threadId: s.threadId,
+        outputSchema: REPORT_SCHEMA,
         input: [{ type: 'text', text: prompt }],
         approvalPolicy: s.approvalPolicy || perm.approvalPolicy,
         ...(s.model ? { model: s.model } : {}),
@@ -379,6 +392,9 @@ export class Manager {
   async send(args) {
     return this.idempotent('send', args, () => this.locked(args.conversation_id, async () => {
       const s = this.get(args.conversation_id);
+      const brief = args.brief ? { ...s.brief, ...args.brief } : s.brief;
+      const prompt = buildFollowUpPrompt(s.brief, args);
+      if (args.mode === 'steer' && brief?.kind !== s.brief?.kind) throw new Error('Change task type on the next turn.');
       await this.ensureLoaded(s, args.mode !== 'steer' ? args.conversation_id : undefined);
       if (args.mode === 'steer' && (args.model || args.reasoning_effort || args.service_tier || args.sandbox)) throw new Error('Change model, effort, speed tier or sandbox on the next turn, not through steer');
       const nextModel = args.model || s.model;
@@ -388,19 +404,18 @@ export class Manager {
         this.recordIntent(s, 'send', args);
         await this.save();
         try {
-          await this.client.request('turn/steer', { threadId: s.threadId, expectedTurnId: s.turnId, input: [{ type: 'text', text: args.prompt }] });
+          await this.client.request('turn/steer', { threadId: s.threadId, expectedTurnId: s.turnId, input: [{ type: 'text', text: prompt }] });
         } catch (error) {
           if (error.uncertain) { s.status = 'unknown'; s.error = error.message; await this.save(); }
           throw error;
         }
-        if (args.brief) updateBrief(s, args.brief);
-        s.messages.push({ id: randomUUID(), role: 'user', text: args.prompt, at: new Date().toISOString(), steering: true });
-        this.event(s, 'steered', { text: args.prompt });
+        if (args.brief) updateBrief(s, brief);
+        s.messages.push({ id: randomUUID(), role: 'user', text: prompt, at: new Date().toISOString(), steering: true });
+        this.event(s, 'steered', { text: prompt });
       } else {
         if (active.has(s.status)) throw new Error('Conversation is active. Use mode=steer, wait, or cancel.');
         this.checkWorkspace(s.cwd, s.id);
-        const brief = args.brief || s.brief;
-        if (brief?.kind === 'review' && (args.sandbox || s.sandbox) !== 'read-only') throw new Error('Review continuation requires read-only sandbox');
+        if (brief?.kind === 'review' && args.sandbox && args.sandbox !== 'read-only') throw new Error('Review continuation requires read-only sandbox');
         const perm = resolvePermissions(this.preferences.permission_mode);
         const targetSandbox = args.sandbox || (brief?.kind === 'review' ? 'read-only' : perm.sandbox);
         if (targetSandbox !== s.sandbox || perm.approvalPolicy !== s.approvalPolicy) {
@@ -408,13 +423,13 @@ export class Manager {
           s.sandbox = targetSandbox;
           s.approvalPolicy = perm.approvalPolicy;
         }
-        if (args.brief) updateBrief(s, args.brief);
+        if (args.brief) updateBrief(s, brief);
         if (args.model) s.model = args.model;
         if (args.reasoning_effort) s.reasoningEffort = args.reasoning_effort;
         if (args.service_tier !== undefined) s.serviceTier = args.service_tier === 'priority' ? 'priority' : null;
         this.recordIntent(s, 'send', args);
         await this.save();
-        await this.turn(s, args.prompt);
+        await this.turn(s, prompt);
       }
       await this.save();
       return this.summary(s);

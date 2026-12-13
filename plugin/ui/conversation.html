@@ -880,18 +880,26 @@
       head.append(el('h3', '', '委派任务单'));
       if (data.brief.kind && kindLabels[data.brief.kind]) head.append(el('span', 'chip', kindLabels[data.brief.kind]));
       box.append(head);
-      if (data.brief.goal) box.append(el('p', '', data.brief.goal));
-      if (data.brief.scope?.length) {
-        box.append(el('h3', '', '范围'));
-        const ul = el('ul');
-        ul.append(...data.brief.scope.map(x => el('li', '', x)));
-        box.append(ul);
-      }
-      if (data.brief.acceptance_criteria?.length) {
-        box.append(el('h3', '', '检查目标'));
-        const ul = el('ul');
-        ul.append(...data.brief.acceptance_criteria.map(x => el('li', '', x)));
-        box.append(ul);
+      const b = data.brief;
+      if (b.goal) box.append(el('p', '', b.goal));
+      for (const [label, value] of [
+        ['用户补充要求', b.user_request === b.goal ? null : b.user_request], ['背景', b.context],
+        ['已确认进度', b.handoff?.completed], ['待核实', b.handoff?.uncertain], ['剩余工作', b.handoff?.remaining],
+        ['范围', b.scope], ['执行步骤', b.plan], ['约束', b.constraints],
+        ['待验证假设', b.assumptions], ['检查目标', b.acceptance_criteria],
+      ]) {
+        if (!value?.length) continue;
+        box.append(el('h3', '', label));
+        if (Array.isArray(value)) {
+          const ul = el('ul');
+          ul.append(...value.map(x => el('li', '', x)));
+          box.append(ul);
+        } else {
+          const p = el('p', '', value);
+          p.style.whiteSpace = 'pre-wrap';
+          p.style.overflowWrap = 'anywhere';
+          box.append(p);
+        }
       }
       container.append(box);
     }
@@ -1161,7 +1169,10 @@
     const ua = res?.codex?.userAgent || '';
     const verMatch = ua.match(/\/(\d+\.\d+\.\d+)/);
     const verText = verMatch ? `Codex App Server ${verMatch[1]}` : 'Codex App Server 已连接';
-    showInfo(`连接正常：${verText} · 全局跨项目模式 · 已存 ${res.conversations ?? 0} 条会话`);
+    const auth = res?.codex?.access === 'verified' ? '账号接口验证通过'
+      : res?.codex?.access === 'unverified' ? '账号接口待验证' : '本地连接正常';
+    showInfo(`${verText} · ${auth} · 全局跨项目模式 · 已存 ${res.conversations ?? 0} 条会话`);
+    if (!$('pref-panel').hidden) await refreshModels();
   });
 
   $('pref-toggle-btn').onclick = async () => {

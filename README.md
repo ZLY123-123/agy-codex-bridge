@@ -53,11 +53,22 @@ Codex App Server（代码分析 · 文件修改 · 终端执行 · 上下文与�
 - **后台进程懒启动**：MCP 进程启动和握手阶段不拉起后台 `daemon` 和 `codex app-server`，仅在首次实际委派任务或控制台主动操作时按需启动。
 
 ### 3. 防污染的分工协议与事实回报
+- **按会话组织派单**。Gemini 决定方案和验收标准，Codex 负责执行。例如，Gemini 指定同一测试集、评价指标和历史基线，Codex 回传两组实测值，Gemini 据此判断采用哪个方案。
+
+| 场景 | 派单内容 |
+| --- | --- |
+| 简单任务 | `codex_delegate` 的 `brief` 只需填写 `goal`。 |
+| 新会话 | 按需提供关键背景、既定步骤、文件入口、边界与验收项。用 `assumptions` 单列待验证的推测。 |
+| 跟进与返工 | `codex_send` 发送本轮指令。返工用 `mode: rework` 描述实测偏差、预期及复测方法，运行中纠偏用 `steer`。可选的 `brief` 只提交变动字段，数组整体替换，控制台保留合并后的任务单。 |
+| 断线交接 | 先用 `codex_recover` 核实原任务。需要新开会话时，在完整背景之外用 `brief.handoff` 交接已确认进度、待核实操作与剩余工作。 |
+
+- **事实回报**。每轮用 `outputSchema` 请求 `summary`、`checks` 和 `open_issues`。紧凑回报附带执行记录中的改动和命令证据。收到 `unstructured: true` 时，用 `codex_result` 读取原文。
 - **收紧委派边界**：在 [SKILL.md](plugin/skills/codex/SKILL.md) 和 [orchestration.mjs](plugin/src/orchestration.mjs) 中把任务类型限定为具体的工程交付（`implementation`、`bugfix`、`verification`、`review`），引导 Antigravity 亲自把控方案和表达，将 Codex 聚焦在改代码和跑检查。
 - **本地等待与紧凑汇报**。`codex_delegate` 与紧凑模式的 `codex_wait` 默认等待 5 分钟，单次最长 9 分钟，任务完成或需要审批、回答时立即返回。通过 `codex_result` 可分页读取完整结果。控制台发送消息时立即返回，Antigravity 跟进时显式传入 `wait_ms: 300000`。
 - **长任务后台等待**。状态仍为 `starting` 或 `running` 时，Antigravity 在后台终端运行一次 `node <插件目录>/bin/bridge.mjs wait <conversation_id>`。等待在本地运行，期间消耗 0 个 Gemini Token，命令退出时输出紧凑 JSON 并通知 Antigravity。可附加 `--state-dir PATH` 指定状态目录，或用 `--timeout-sec N` 设置等待时限。安装路径和终端命令见 [Codex 技能说明](plugin/skills/codex/SKILL.md)。
 
 ### 4. GPT 模型、思考深度与 Fast 加速配置
+- **版本与登录检查**。Windows 优先查找已注册的 Codex 桌面包，与本机 CLI 比较版本。登录文件的元数据变化时，桥接在空闲时重连。自检和新一轮派单会查询 ChatGPT 账号接口；遇到 401 时，空闲桥接通过官方 Codex 刷新一次授权。持续 401 会在提交前停止，已提交的任务保留原执行记录。
 - **实时模型与思考深度联动**：在控制台展开「配置模型与思考深度」时，直接拉取本机 Codex 账号的实时 `model/list`，按模型代际分组展示（如 `GPT-6.2`、`GPT-6.1` 等），并动态切换每个模型支持的思考深度（`low` / `medium` / `high` / `xhigh` / `max` / `ultra`）。
 - **原生 Fast 加速**：对接 `codex app-server` 的 `thread/start` 与 `turn/start` 原生 `serviceTier: "priority"` 字段，在支持的模型上提供 2x 速度开关。
 - **持久化默认与灵活覆盖**。默认档位与权限策略保存在 `${PLUGIN_DATA}/state/preferences.json`。新派单直接套用默认配置，用户指定的档位优先。开启自动调档后，桥接会评估派单附带的思考深度建议。
@@ -107,6 +118,10 @@ node scripts/install.mjs --uninstall
 4. **退出协作**：发送 `退出 /codex` 即可切回纯 Antigravity 对话。
 
 ---
+
+## 测试
+
+在仓库根目录运行 `node --test tests/*.test.mjs`。测试使用临时目录和模拟 Codex 服务，覆盖全部 14 个工具的 JSON-RPC 调用，以及每个工具的 `readOnlyHint`、`destructiveHint`、`idempotentHint` 和 `openWorldHint`。Windows 下还会验证桌面端版本发现与超时回退。
 
 ## 仓库结构
 

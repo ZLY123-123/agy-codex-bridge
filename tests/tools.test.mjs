@@ -14,6 +14,7 @@ class FakeCodex extends EventEmitter {
   requests = [];
   responses = [];
   refreshRuntime() { return true; }
+  checkAccess() { return 'verified'; }
   start() { return { userAgent: 'test-codex' }; }
   close() {}
   respond(id, result) { this.responses.push({ id, result }); }
@@ -21,7 +22,9 @@ class FakeCodex extends EventEmitter {
     this.requests.push({ method, params });
     switch (method) {
       case 'thread/start': return { thread: { id: 'thread-' + this.requests.length } };
+      case 'thread/resume': return { thread: { id: params.threadId, turns: [] } };
       case 'turn/start': return { turn: { id: 'turn-' + this.requests.length } };
+      case 'turn/steer': return {};
       case 'turn/interrupt': return {};
       case 'thread/read': return { thread: { id: params.threadId, turns: [this.lastTurn] } };
       case 'model/list': return params.cursor === 'next'
@@ -86,7 +89,7 @@ test('tools/list reports four boolean hints for every tool and preserves console
       readOnlyHint: localReads.includes(name) || name === 'codex_models',
       destructiveHint: actions.includes(name) || ['codex_cancel', 'codex_preferences'].includes(name),
       idempotentHint: !['codex_open', 'codex_cancel', 'codex_recover'].includes(name),
-      openWorldHint: actions.includes(name) || name === 'codex_models',
+      openWorldHint: actions.includes(name) || ['codex_models', 'codex_diagnose'].includes(name),
     }, name);
   }
   const appTools = tools.filter(tool => tool._meta?.ui?.visibility?.join() === 'app');
@@ -143,6 +146,8 @@ test('codex_read, codex_wait and codex_result expose activity and paged output',
   const done = await call('codex_wait', { ...args, timeout_ms: 0 });
   assert.equal(done.status, 'completed');
   assert.equal(done.report.counts.commands, 1);
+  assert.equal(done.report.unstructured, true);
+  assert.equal(done.report.text, '');
   const { report } = await call('codex_result', { ...args, limit: 5 });
   const next = await call('codex_result', { ...args, offset: report.next_offset, report_id: report.report_id });
   assert.equal(report.text + next.report.text, 'build passed');
@@ -187,5 +192,104 @@ test('codex_models paginates, codex_preferences persists settings and codex_diag
   assert.equal(JSON.parse(await readFile(path.join(stateDir, 'preferences.json'), 'utf8')).model, 'second');
   const diagnosis = await call('codex_diagnose');
   assert.equal(diagnosis.codex.userAgent, 'test-codex');
+  assert.equal(diagnosis.codex.access, 'verified');
   assert.equal(diagnosis.preferences.model, 'second');
+});
+
+test('simple and detailed briefs keep distinct facts, ordered steps, boundaries and checks', async t => {
+  const { call, client, task, other } = await setup(t);
+  await assert.rejects(call('codex_delegate', { ...task, brief: { goal: '  ' } }), /goal/);
+  await assert.rejects(call('codex_delegate', { ...task, brief: { goal: 'Choose a product', kind: 'research' } }), /kind/);
+  await call('codex_delegate', { ...task, brief: { goal: '修复导出按钮' } });
+  const simple = client.requests.at(-1).params.input[0].text;
+  assert.match(simple, /修复导出按钮/);
+  assert.doesNotMatch(simple, /## (Background|Scope|Acceptance|Constraints)/);
+  const brief = { ...task.brief, context: 'Baseline 0.50; new result 0.49', constraints: ['Protect raw data'],
+    assumptions: ['Verify the parser hypothesis'], plan: ['Capture', 'Restart', 'Capture'] };
+  await call('codex_delegate', { ...task, cwd: other, brief, request_id: 'detail' });
+  const { input, outputSchema } = client.requests.at(-1).params;
+  assert.equal(input[0].text.split(brief.goal).length, 2);
+  for (const fact of [brief.context, ...brief.constraints, ...brief.assumptions, ...brief.acceptance_criteria]) {
+    assert.ok(input[0].text.includes(fact));
+  }
+  assert.match(input[0].text, /Capture\n- Restart\n- Capture/);
+  assert.deepEqual(outputSchema.required, ['summary', 'checks', 'open_issues']);
+  assert.equal(outputSchema.additionalProperties, false);
+});
+
+test('switching to review resumes read-only and explicit list replacements clear obsolete requirements', async t => {
+  const { call, client, task } = await setup(t);
+  const start = await call('codex_delegate', { ...task, brief: { ...task.brief, kind: 'implementation', assumptions: ['cache miss'] } });
+  client.emit('notification', { method: 'turn/completed', params: {
+    threadId: start.thread_id, turn: { id: start.turn_id, status: 'completed' },
+  } });
+  const followup = { conversation_id: start.conversation_id, request_id: 'review', prompt: 'Audit the parser',
+    brief: { kind: 'review', assumptions: [], acceptance_criteria: ['Report paths and lines'] } };
+  await call('codex_send', followup);
+  assert.equal(client.requests.at(-2).method, 'thread/resume');
+  assert.equal(client.requests.at(-2).params.sandbox, 'read-only');
+  const prompt = client.requests.at(-1).params.input[0].text;
+  assert.match(prompt, /cleared/);
+  assert.match(prompt, /Report paths and lines/);
+  assert.doesNotMatch(prompt, /Build passes|cache miss/);
+});
+
+test('steering and rework send only changes, keep the full review brief and deduplicate retries', async t => {
+  const { call, client, task } = await setup(t);
+  const brief = { ...task.brief, kind: 'review', context: 'Known baseline', constraints: ['Keep source intact'] };
+  const start = await call('codex_delegate', { ...task, brief });
+  const args = { conversation_id: start.conversation_id };
+  const steer = { ...args, mode: 'steer', request_id: 'steer', brief, prompt: 'Check the logs first' };
+  await call('codex_send', steer);
+  assert.equal(client.requests.at(-1).method, 'turn/steer');
+  assert.equal(client.requests.at(-1).params.input[0].text, steer.prompt);
+  assert.equal(client.requests.at(-1).params.outputSchema, undefined);
+  client.emit('notification', { method: 'turn/completed', params: {
+    threadId: start.thread_id, turn: { id: start.turn_id, status: 'completed' },
+  } });
+  const patch = { acceptance_criteria: ['Build passes', 'Exit 0'] };
+  const redo = { ...args, mode: 'rework', request_id: 'redo', prompt: 'Exit 1 on Windows. Recheck.', brief: patch };
+  await assert.rejects(call('codex_send', { ...redo, sandbox: 'workspace-write' }), /read-only/);
+  await call('codex_send', redo);
+  const turn = client.requests.at(-1).params;
+  assert.match(turn.input[0].text, /Rework.*\nExit 1/);
+  assert.match(turn.input[0].text, /Exit 0/);
+  assert.doesNotMatch(turn.input[0].text, /Build passes|Known baseline|Keep source intact/);
+  assert.deepEqual(turn.outputSchema, client.requests[1].params.outputSchema);
+  assert.equal((await call('codex_send', redo)).deduplicated, true);
+  const saved = await call('codex_read', args);
+  assert.deepEqual(saved.brief, { ...brief, ...patch });
+  assert.equal(saved.coordination.brief_revision, 2);
+  assert.equal(saved.messages.at(-1).text, turn.input[0].text);
+});
+
+test('a replacement thread receives explicit handoff evidence and never imports other project history', async t => {
+  const { call, client, task, other } = await setup(t);
+  await call('codex_delegate', { ...task, brief: { goal: 'unrelated experiment' } });
+  const handoff = { completed: 'Tests passed', uncertain: 'Build may have finished', remaining: 'Verify artifact hash' };
+  const args = { ...task, cwd: other, request_id: 'handoff', brief: { goal: 'Release app', handoff } };
+  await assert.rejects(call('codex_delegate', { ...args, brief: { goal: 'Release app', handoff: {} } }), /completed/);
+  await call('codex_delegate', args);
+  const prompt = client.requests.at(-1).params.input[0].text;
+  for (const fact of Object.values(handoff)) assert.ok(prompt.includes(fact));
+  assert.doesNotMatch(prompt, /unrelated experiment/);
+});
+
+test('compact report isolates verified outcomes from commentary and keeps full evidence available', async t => {
+  const { call, client, task } = await setup(t);
+  const s = await call('codex_delegate', task);
+  const args = { conversation_id: s.conversation_id };
+  const notify = (method, data) => client.emit('notification', {
+    method, params: { threadId: s.thread_id, turnId: s.turn_id, ...data },
+  });
+  const report = { summary: 'Parser fixed', checks: ['node --test: 5 passed'], open_issues: ['Windows runner offline'] };
+  for (const [phase, text] of [['commentary', 'Exploring a possible explanation'], ['final_answer', JSON.stringify(report)]]) {
+    notify('item/completed', { item: { id: phase, type: 'agentMessage', phase, text } });
+  }
+  notify('turn/completed', { turn: { id: s.turn_id, status: 'completed' } });
+  const compact = (await call('codex_wait', { ...args, timeout_ms: 0 })).report;
+  assert.equal(compact.text, report.summary);
+  assert.deepEqual(compact.checks, report.checks);
+  assert.deepEqual(compact.open_issues, report.open_issues);
+  assert.match((await call('codex_result', args)).report.text, /possible explanation/);
 });

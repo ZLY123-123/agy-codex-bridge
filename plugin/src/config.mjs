@@ -108,7 +108,7 @@ function npmLaunch(dir) {
 const versions = new Map();
 let desktopPackage;
 
-function installedVersion(launch, env) {
+function installedVersion(launch, env, refresh) {
   const files = [launch.command, ...(launch.runtimeFiles ?? [])];
   const key = files.join('\0');
   const signature = files.map(file => {
@@ -116,7 +116,7 @@ function installedVersion(launch, env) {
     return stat && [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
   }).join('|');
   const cached = versions.get(key);
-  if (cached?.signature === signature && (cached.version || Date.now() - cached.checkedAt < 30000)) return cached.version;
+  if (cached?.signature === signature && (cached.version || (!refresh && Date.now() - cached.checkedAt < 30000))) return cached.version;
   const result = spawnSync(launch.command, [...launch.args, '--version'], {
     env, encoding: 'utf8', windowsHide: true, timeout: 2500,
   });
@@ -133,34 +133,56 @@ function compareVersions(a, b) {
   return a[3].localeCompare(b[3], 'en', { numeric: true });
 }
 
-function desktopCodexDirs(env) {
-  if (!env.SystemRoot) return [];
-  if (!desktopPackage || Date.now() - desktopPackage.checkedAt > 60000) {
-    const powershell = path.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+// PowerShell's Appx module can take longer to load than the probe timeout.
+// Use only the registered package name, never an executable path from HKCU.
+function registeredDesktopDirs(system32, env) {
+  const programFiles = env.ProgramW6432 || env.ProgramFiles;
+  if (!programFiles || !path.isAbsolute(programFiles)) return [];
+  const packages = 'HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages';
+  const result = spawnSync(path.join(system32, 'reg.exe'),
+    ['query', packages, '/f', 'OpenAI.Codex_*__2p2nqsd0c76g0', '/k'],
+    { env, encoding: 'utf8', windowsHide: true, timeout: 1000 });
+  if (result.status !== 0) return [];
+  return result.stdout.split(/\r?\n/u).map(line => path.basename(line.trim()))
+    .filter(name => /^OpenAI\.Codex_\d+(?:\.\d+){3}_(?:x64|arm64|x86|neutral)__2p2nqsd0c76g0$/i.test(name))
+    .map(name => path.join(programFiles, 'WindowsApps', name, 'app', 'resources'))
+    .filter(dir => fs.existsSync(path.join(dir, 'codex.exe')));
+}
+
+function desktopCodexDirs(env, refresh) {
+  const root = env.SystemRoot || env.WINDIR;
+  if (!root) return [];
+  if (!refresh && desktopPackage && Date.now() - desktopPackage.checkedAt < 60000) return desktopPackage.dirs;
+  const system32 = path.join(root, 'System32');
+  let dirs = registeredDesktopDirs(system32, env);
+  if (!dirs.length) {
+    // Also support installations on a different drive.
+    const powershell = path.join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command',
       'Get-AppxPackage -Name OpenAI.Codex | ForEach-Object { $_.InstallLocation }'], {
       env, encoding: 'utf8', windowsHide: true, timeout: 2500,
     });
-    const dirs = result.status === 0 ? result.stdout.split(/\r?\n/u).map(line => line.trim())
-      .filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, 'app', 'resources')) : [];
-    desktopPackage = { checkedAt: Date.now(), dirs };
+    dirs = result.status === 0 ? result.stdout.split(/\r?\n/u).map(line => line.trim())
+      .filter(dir => path.isAbsolute(dir)).map(dir => path.join(dir, 'app', 'resources'))
+      : (desktopPackage?.dirs ?? []).filter(dir => fs.existsSync(path.join(dir, 'codex.exe')));
   }
-  return desktopPackage.dirs;
+  desktopPackage = { checkedAt: Date.now(), dirs };
+  return dirs;
 }
 
-function defaultWindowsLaunch(env) {
+function defaultWindowsLaunch(env, refresh) {
   const dirs = (env.PATH || '').split(path.delimiter);
   if (env.APPDATA) dirs.push(path.join(env.APPDATA, 'npm'));
   if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin'));
   if (env.CODEX_APP_RUNTIME_CLI_PATH) dirs.push(path.dirname(env.CODEX_APP_RUNTIME_CLI_PATH));
-  dirs.push(...desktopCodexDirs(env));
+  dirs.push(...desktopCodexDirs(env, refresh));
   let best = null, bestVersion = null, fallback = null;
   for (const dir of new Set(dirs.filter(dir => path.isAbsolute(dir)))) {
     const native = path.join(dir, 'codex.exe');
     const launches = [npmLaunch(dir), fs.existsSync(native) ? { command: native, args: [] } : null];
     for (const launch of launches.filter(Boolean)) {
       fallback ??= launch;
-      const version = installedVersion(launch, env);
+      const version = installedVersion(launch, env, refresh);
       if (version && compareVersions(version, bestVersion) > 0) {
         best = launch;
         bestVersion = version;
@@ -171,9 +193,9 @@ function defaultWindowsLaunch(env) {
 }
 
 // Resolve Windows npm shims without running a command shell.
-export function resolveCommand(command, args = [], env = process.env) {
+export function resolveCommand(command, args = [], env = process.env, refresh = false) {
   if (process.platform === 'win32' && command.toLowerCase() === 'codex') {
-    const launch = defaultWindowsLaunch(env);
+    const launch = defaultWindowsLaunch(env, refresh);
     if (launch) return { ...launch, args: [...launch.args, ...args] };
   }
   if (/\.cmd$/i.test(command)) {

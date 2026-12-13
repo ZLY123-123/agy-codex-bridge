@@ -3,7 +3,8 @@ import { MAX_WAIT_MS } from './config.mjs';
 export const UI_URI = 'ui://antigravity-codex/conversation.html';
 const str = (description, extra = {}) => ({ type: 'string', minLength: 1, description, ...extra });
 const id = str('Bridge conversation ID');
-const prompt = str('Follow-up or steering instruction', { maxLength: 100000 });
+const prompt = str('Only the new instruction. For rework give the failure, expected result and retest.', { maxLength: 100000 });
+const revisionFields = Object.fromEntries(Object.entries(BRIEF_SCHEMA.properties).filter(([key]) => key !== 'handoff'));
 const requestId = str('Stable retry key', { maxLength: 200 });
 const waitMs = { type: 'integer', minimum: 0, maximum: MAX_WAIT_MS };
 const serviceTier = { type: 'string', enum: ['standard', 'priority'], description: 'Response speed tier: standard or priority (Fast)' };
@@ -46,9 +47,11 @@ export const TOOLS = [
   }),
   tool('codex_send', 'Continue or steer an existing delegated Codex conversation.', {
     conversation_id: id, prompt,
-    mode: { type: 'string', enum: ['next', 'steer'], default: 'next' },
+    mode: { type: 'string', enum: ['next', 'rework', 'steer'], default: 'next',
+      description: 'next for a follow-up, rework for a failed check, steer to correct a running turn' },
     request_id: requestId,
-    brief: { ...BRIEF_SCHEMA, description: 'Updated brief if requirements changed.' },
+    brief: { type: 'object', additionalProperties: false, properties: revisionFields,
+      description: 'Optional patch for changed requirements only. Omitted fields persist. Each supplied list replaces its previous list.' },
     model: str('Optional model override for the next turn'),
     reasoning_effort: str('Optional reasoning effort for the next turn', { maxLength: 40 }),
     service_tier: serviceTier,
@@ -118,8 +121,8 @@ export const TOOLS = [
   tool('codex_models', 'List live available models, reasoning efforts, and speed tiers from local Codex.', {}, [], {
     readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true,
   }, APP_ONLY),
-  tool('codex_diagnose', 'Check local Codex App Server handshake without spending tokens.', {}, [], {
-    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false,
+  tool('codex_diagnose', 'Check the local Codex handshake and ChatGPT authorization without starting a model turn.', {}, [], {
+    readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true,
   }, APP_ONLY),
   tool('codex_preferences', 'Read or update persisted default model, reasoning effort, speed tier, and permission mode for delegated tasks.', {
     model: { type: ['string', 'null'], description: 'Default Codex model id, or null to follow local Codex config' },
@@ -168,6 +171,7 @@ export async function dispatch(manager, name, args = {}) {
   switch (name) {
     case 'codex_open': return manager.open(args);
     case 'codex_delegate': {
+      if (!args.brief.goal.trim()) throw new Error('Pass a concrete task goal.');
       const readOnly = args.brief.kind === 'review';
       if (readOnly && args.sandbox && args.sandbox !== 'read-only') throw new Error('Review delegation requires read-only sandbox');
       const { wait_ms, ...task } = args;
@@ -184,9 +188,10 @@ export async function dispatch(manager, name, args = {}) {
       return wait_ms ? manager.wait({ conversation_id: started.conversation_id, timeout_ms: Math.max(0, deadline - Date.now()), compact: true }) : started;
     }
     case 'codex_send': {
+      if (args.brief?.goal !== undefined && !args.brief.goal.trim()) throw new Error('Pass a concrete task goal.');
       const { wait_ms, ...task } = args;
       const deadline = Date.now() + (wait_ms ?? 0);
-      const sent = await manager.send(task.brief ? { ...task, prompt: buildDelegationPrompt(task.brief) + '\n\n## Follow-up instruction\n' + task.prompt } : task);
+      const sent = await manager.send(task);
       return wait_ms && task.mode !== 'steer'
         ? manager.wait({ conversation_id: sent.conversation_id, timeout_ms: Math.max(0, deadline - Date.now()), compact: true }) : sent;
     }
@@ -201,7 +206,7 @@ export async function dispatch(manager, name, args = {}) {
     case 'codex_models': return manager.listModels();
     case 'codex_preferences': return Object.keys(args).length ? manager.updatePreferences(args) : { preferences: manager.preferences };
     case 'codex_diagnose': {
-      const handshake = await manager.startEngine();
+      const handshake = await manager.startEngine(undefined, true);
       return {
         ok: true,
         codex: handshake,

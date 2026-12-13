@@ -2,12 +2,13 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { resolveCommand } from './config.mjs';
 import { VERSION } from './version.mjs';
 
-function resolveLaunch(config) {
-  const launch = resolveCommand(config.command, [...config.commandArgs, 'app-server']);
+function resolveLaunch(config, refresh = false) {
+  const launch = resolveCommand(config.command, [...config.commandArgs, 'app-server'], process.env, refresh);
   const filename = process.platform === 'win32' && !path.extname(launch.command)
     ? launch.command + '.exe' : launch.command;
   const candidates = path.basename(launch.command) !== launch.command
@@ -19,6 +20,9 @@ function resolveLaunch(config) {
   const files = binary
     ? [executable, path.join(path.dirname(executable), hostName), ...(launch.runtimeFiles ?? [])]
     : [];
+  // A desktop sign-in or workspace switch can replace the CLI's credentials
+  // while the bridge stays alive. Track only file metadata, never token contents.
+  files.push(path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json'));
   const identity = JSON.stringify([launch.command, ...files.map(file => {
     const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
     return [file, stat && [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String)];
@@ -54,6 +58,7 @@ export class CodexClient extends EventEmitter {
   async connect(generation) {
     const launch = resolveLaunch(this.config);
     this.launchIdentity = launch.identity;
+    this.needsReconnect = false;
     this.child = spawn(launch.command, launch.args, {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       env: { ...process.env, CODEX_BRIDGE_CHILD: '1' },
@@ -80,12 +85,28 @@ export class CodexClient extends EventEmitter {
     this.write({ method: 'initialized', params: {} });
     return result;
   }
-  refreshRuntime(idle) {
+  refreshRuntime(idle, refresh = false) {
     // An old App Server can lazily start the replacement host after an npm update.
-    if (this.launchIdentity === null || this.launchIdentity === resolveLaunch(this.config).identity) return true;
+    if (this.launchIdentity === null || (!this.needsReconnect && this.launchIdentity === resolveLaunch(this.config, refresh).identity)) return true;
     if (!idle || this.pending.size) return false;
-    this.disconnect(new Error('Codex installation changed; restarting App Server.'));
+    this.disconnect(new Error('Codex installation or sign-in changed; restarting App Server.'));
     return true;
+  }
+  async checkAccess(refreshToken = false) {
+    try {
+      const { account, requiresOpenaiAuth } = await this.request('account/read', { refreshToken });
+      if (!account && requiresOpenaiAuth) return 'signed_out';
+      if (account?.type !== 'chatgpt') return 'local';
+      await this.request('account/rateLimits/read');
+      return 'verified';
+    } catch (error) {
+      if (error.code === 401 || /\b401\b|unauthorized|refresh token (?:has|was|is)/i.test(error.message)) {
+        this.needsReconnect = true;
+        return 'unauthorized';
+      }
+      // Older servers and custom providers may lack the usage endpoint.
+      return 'unverified';
+    }
   }
   write(message) {
     if (this.closed || !this.child?.stdin.writable) throw new Error('Codex app-server is not connected');
@@ -109,6 +130,9 @@ export class CodexClient extends EventEmitter {
     this.write(error ? { id, error } : { id, result });
   }
   receive(message) {
+    if (message.method === 'turn/completed' && /\b401\b|unauthorized/i.test(message.params?.turn?.error?.message ?? '')) {
+      this.needsReconnect = true;
+    }
     if (message.method && message.id !== undefined) this.emit('request', message);
     else if (message.method) this.emit('notification', message);
     else {
