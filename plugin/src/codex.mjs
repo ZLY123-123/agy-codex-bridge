@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
+import { Worker, SHARE_ENV } from 'node:worker_threads';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveCommand } from './config.mjs';
 import { VERSION } from './version.mjs';
 
-function resolveLaunch(config, refresh = false) {
-  const launch = resolveCommand(config.command, [...config.commandArgs, 'app-server'], process.env, refresh);
+function identifyLaunch(launch) {
   const filename = process.platform === 'win32' && !path.extname(launch.command)
     ? launch.command + '.exe' : launch.command;
   const candidates = path.basename(launch.command) !== launch.command
@@ -43,6 +43,38 @@ export class CodexClient extends EventEmitter {
     this.disposed = false;
     this.generation = 0;
   }
+  resolveLaunch(refresh = false) {
+    const command = this.config.command;
+    const args = [...this.config.commandArgs, 'app-server'];
+    if (process.platform !== 'win32' || command.toLowerCase() !== 'codex') {
+      return identifyLaunch(resolveCommand(command, args));
+    }
+    if (this.probe) return this.probe;
+    if (!this.worker) {
+      const worker = new Worker(new URL('./launch-worker.mjs', import.meta.url), {
+        workerData: { command, args }, env: SHARE_ENV, execArgv: [],
+      });
+      this.worker = worker;
+      worker.on('error', error => this.emit('diagnostic', error.message));
+      worker.once('exit', () => { if (this.worker === worker) this.worker = null; });
+    }
+    const worker = this.worker;
+    worker.ref();
+    this.probe = new Promise((resolve, reject) => {
+      const onExit = () => reject(new Error('Codex version check stopped before completion.'));
+      worker.once('exit', onExit);
+      worker.once('message', ({ launch, error }) => {
+        worker.off('exit', onExit);
+        if (error) reject(error);
+        else resolve(launch);
+      });
+      worker.postMessage(refresh);
+    }).then(identifyLaunch).finally(() => {
+      this.probe = null;
+      worker.unref();
+    });
+    return this.probe;
+  }
   async start() {
     if (this.disposed) throw new Error('Codex client has been shut down');
     if (!this.readyPromise) {
@@ -56,7 +88,9 @@ export class CodexClient extends EventEmitter {
     return this.readyPromise;
   }
   async connect(generation) {
-    const launch = resolveLaunch(this.config);
+    const launch = this.nextLaunch ?? await this.resolveLaunch();
+    this.nextLaunch = null;
+    if (this.disposed || generation !== this.generation) throw new Error('Codex client closed');
     this.launchIdentity = launch.identity;
     this.needsReconnect = false;
     this.child = spawn(launch.command, launch.args, {
@@ -85,11 +119,16 @@ export class CodexClient extends EventEmitter {
     this.write({ method: 'initialized', params: {} });
     return result;
   }
-  refreshRuntime(idle, refresh = false) {
+  async refreshRuntime(isIdle, refresh = false) {
     // An old App Server can lazily start the replacement host after an npm update.
-    if (this.launchIdentity === null || (!this.needsReconnect && this.launchIdentity === resolveLaunch(this.config, refresh).identity)) return true;
-    if (!idle || this.pending.size) return false;
+    if (this.launchIdentity === null) return true;
+    const generation = this.generation;
+    const launch = await this.resolveLaunch(refresh);
+    if (generation !== this.generation || (!this.needsReconnect && this.launchIdentity === launch.identity)) return true;
+    // Operations may have started while discovery was running.
+    if (!isIdle() || this.pending.size) return false;
     this.disconnect(new Error('Codex installation or sign-in changed; restarting App Server.'));
+    this.nextLaunch = launch;
     return true;
   }
   async checkAccess(refreshToken = false) {
@@ -167,6 +206,7 @@ export class CodexClient extends EventEmitter {
   }
   close() {
     this.disposed = true;
+    this.worker?.terminate();
     this.disconnect(new Error('Codex client closed'), false);
   }
 }

@@ -146,15 +146,14 @@ export class Manager {
   async startEngine(turnLock, verifyAccess = Boolean(turnLock)) {
     const idle = () => this.locks.size === Number(this.locks.has(turnLock)) && this.activeCount() === 0;
     // Console model queries and diagnostics should see a just-installed desktop update.
-    const canSwitch = idle();
-    if (!this.client.refreshRuntime(canSwitch, canSwitch && !turnLock) && turnLock) {
+    if (!await this.client.refreshRuntime(idle, idle() && !turnLock) && turnLock) {
       throw new Error('Codex 版本或登录状态已变化，请等当前任务结束后再派单。');
     }
     let handshake = await this.client.start();
     if (!verifyAccess) return handshake;
     let access = await this.client.checkAccess();
     // Let Codex refresh its own credentials once, before any thread or turn mutation.
-    if (access === 'unauthorized' && this.client.refreshRuntime(idle())) {
+    if (access === 'unauthorized' && await this.client.refreshRuntime(idle)) {
       handshake = await this.client.start();
       access = await this.client.checkAccess(true);
       if (access === 'unverified') throw new Error('Codex 重新连接后仍需确认授权，请运行自检。');

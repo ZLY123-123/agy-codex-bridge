@@ -8,6 +8,8 @@ import test from 'node:test';
 import { CodexClient } from '../plugin/src/codex.mjs';
 import { options, resolveCommand } from '../plugin/src/config.mjs';
 import { Manager } from '../plugin/src/manager.mjs';
+import { startDaemon } from '../plugin/src/daemon.mjs';
+import { api, ensureRuntime, health } from '../plugin/src/runtime.mjs';
 
 test('Windows discovers a Store upgrade during the cache window and survives an Appx timeout',
   { skip: process.platform !== 'win32' }, async t => {
@@ -135,4 +137,59 @@ test('a late 401 invalidates the next connection without replaying the submitted
   assert.equal(calls.filter(c => c.method === 'initialize').length, 2);
   assert.equal(calls.filter(c => c.method === 'turn/start').length, 1);
   assert.equal(manager.get(s.conversation_id).status, 'failed');
+});
+
+test('model discovery leaves health and concurrent console reconnects responsive', async t => {
+  const { client, manager } = await fixture(t, 'ok');
+  const daemon = await startDaemon(manager.config, client);
+  const original = client.resolveLaunch.bind(client);
+  let release, entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const probing = new Promise(resolve => { entered = resolve; });
+  const start = client.start.bind(client);
+  let starts = 0, probes = 0;
+  t.mock.method(client, 'start', () => {
+    if (++starts === 2) entered();
+    return start();
+  });
+  t.mock.method(client, 'resolveLaunch', async () => {
+    probes++;
+    await gate;
+    return original();
+  });
+  const requests = [api(daemon.runtime, 'codex_models'), api(daemon.runtime, 'codex_models')];
+  try {
+    await probing;
+    assert.equal(await health(daemon.runtime), true);
+    const clients = await Promise.all([ensureRuntime(manager.config), ensureRuntime(manager.config)]);
+    assert.ok(clients.every(r => r.pid === daemon.runtime.pid && r.url === daemon.runtime.url));
+    assert.equal((await api(daemon.runtime, 'codex_console_list')).conversations.length, 0);
+    release();
+    const [a, b] = await Promise.all(requests);
+    assert.deepEqual(a.data, b.data);
+    assert.equal(probes, 1);
+  } finally {
+    release();
+    await Promise.allSettled(requests);
+    await daemon.close();
+  }
+});
+
+test('a task starting during version discovery prevents replacement of the current server', async t => {
+  const { client, manager, auth } = await fixture(t, 'ok');
+  await manager.listModels();
+  const pid = client.child.pid;
+  await writeFile(auth, 'changed credentials');
+  const original = client.resolveLaunch.bind(client);
+  const mock = t.mock.method(client, 'resolveLaunch', async () => {
+    const result = await original();
+    manager.locks.set('workspace:busy', true);
+    return result;
+  });
+  await manager.listModels();
+  assert.equal(client.child.pid, pid);
+  mock.mock.restore();
+  manager.locks.clear();
+  await manager.listModels();
+  assert.notEqual(client.child.pid, pid);
 });

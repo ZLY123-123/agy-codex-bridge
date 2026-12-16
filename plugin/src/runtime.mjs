@@ -36,10 +36,10 @@ export async function api(runtime, name, args = {}, signal) {
   if (!response.ok) throw new Error(result.error || `Bridge HTTP ${response.status}`);
   return result;
 }
-export async function health(runtime) {
+export async function health(runtime, timeoutMs = 1200) {
   try {
-    const res = await fetch(runtime.url + '/health', { headers: { Authorization: `Bearer ${runtime.token}` }, signal: AbortSignal.timeout(1200) });
-    return res.ok;
+    const res = await fetch(runtime.url + '/health', { headers: { Authorization: `Bearer ${runtime.token}` }, signal: AbortSignal.timeout(timeoutMs) });
+    return res.ok && (await res.json()).ok === true;
   } catch { return false; }
 }
 export async function ensureRuntime(config) {
@@ -66,15 +66,18 @@ export async function ensureRuntime(config) {
   try {
     const existing = await readExistingRuntime(config.stateDir);
     if (existing && processAlive(existing.pid)) {
-      let reachable = await health(existing);
-      for (let attempt = 0; !reachable && attempt < 2 && processAlive(existing.pid); attempt++) {
-        await sleep(150);
-        reachable = await health(existing);
+      // A busy daemon can miss the short fast-path probe. Allow a bounded
+      // recovery window without starting a second writer for the same state.
+      let reachable = false;
+      for (const timeout of [1200, 3000, 6000]) {
+        if (!processAlive(existing.pid)) break;
+        if (await health(existing, timeout)) { reachable = true; break; }
+        await sleep(200);
       }
       if (reachable) {
         if (await reuseOrReplace(existing, config, true)) return existing;
       } else if (processAlive(existing.pid)) {
-        throw new Error('Bridge is already running but did not respond. Refresh to reconnect to the existing daemon.');
+        throw new Error(`Bridge is already running (PID ${existing.pid}) but the local health check failed. The current process was preserved. Retry when it responds.`);
       }
     }
     const args = [entrypoint, 'daemon', '--state-dir', config.stateDir, '--codex', config.command,

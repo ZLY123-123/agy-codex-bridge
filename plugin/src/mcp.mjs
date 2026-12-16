@@ -10,6 +10,11 @@ export async function serveMcp(config, input = process.stdin, output = process.s
   let ready = false;
   let buffer = '';
   let runtime;
+  let connecting;
+  const connect = () => {
+    connecting ??= ensureRuntime(config).finally(() => { connecting = null; });
+    return connecting;
+  };
   const write = obj => output.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\n');
   const versions = ['2025-11-25', '2025-06-18', '2024-11-05'];
   const handle = async msg => {
@@ -62,7 +67,7 @@ export async function serveMcp(config, input = process.stdin, output = process.s
               if (name === 'codex_wait') args.compact ??= true;
               const retryableRead = new Set(['codex_open', 'codex_list', 'codex_console_list', 'codex_read', 'codex_result', 'codex_models', 'codex_diagnose']);
               const callDaemon = async () => {
-                if (!runtime || !await health(runtime)) runtime = await ensureRuntime(config);
+                if (!runtime || !await health(runtime)) runtime = await connect();
                 return api(runtime, name, args);
               };
               let data;
@@ -71,7 +76,7 @@ export async function serveMcp(config, input = process.stdin, output = process.s
               } catch (err) {
                 const transient = /Codex client (?:closed|has been shut down)|fetch failed|ECONNREFUSED|ECONNRESET/i.test(err?.message || '');
                 if (retryableRead.has(name) && transient) {
-                  runtime = await ensureRuntime(config);
+                  runtime = await connect();
                   data = await api(runtime, name, args);
                 } else {
                   throw err;
